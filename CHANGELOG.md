@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Lokaler Lastprognose-Rücktest als Entwicklerwerkzeug: ausdrücklich gelieferte historische Mittelwerte aus einer begrenzten JSON-Datei gegen die 168-Stunden-Baseline prüfen und gleiche Zielintervalle samt Fehlermaßen ausgeben. Keine HA-/Geräteverbindung, Speicherung oder Aussage über reale Prognosegüte.
+
 - Nicht darstellbare Kosten im Planer ausdrücklich abweisen: Netz-/Intervallkosten, Pfadkosten, Gesamtkosten, Baseline und Ersparnis dürfen weder Infinity noch NaN ergeben. Große Ganzzahlen melden einen Eingabefehler; endliche Werte werden nicht begrenzt oder durch Ersatzwerte ersetzt.
 
 - Planer weist auf Null gerundete oder in UTC nicht darstellbare Zeitintervalle als Eingabefehler ab. Lücken und Überlappungen werden auch unter einer Millisekunde abgewiesen; gültige gekürzte HA-Intervalle und Zeitumstellung bleiben unterstützt.
