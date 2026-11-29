@@ -1,6 +1,6 @@
 # Arbeitsplan
 
-Stand: 2026-11-28. Dieser Plan steuert die weitere Entwicklung in diesem Chat und die wiederkehrenden Läufe alle sechs Stunden.
+Stand: 2026-11-29. Dieser Plan steuert die weitere Entwicklung in diesem Chat und die wiederkehrenden Läufe alle sechs Stunden.
 
 ## Auftrag und Grenzen
 
@@ -9,6 +9,20 @@ Stand: 2026-11-28. Dieser Plan steuert die weitere Entwicklung in diesem Chat un
 - Fremde oder uncommittete Änderungen erhalten. Vor Beginn Status, letzte Commits und AGENTS.md lesen.
 - Keine Live-Gerätesteuerung, Veröffentlichung, Bereitstellung an einer Anlage oder Lizenzänderung. Geräteadapter zunächst lesend beziehungsweise simuliert.
 - Bei wesentlichen abgeschlossenen Verbesserungen, Fehlern oder erforderlichen Entscheidungen berichten. Unveränderte oder nicht handlungsrelevante Stände nicht wiederholt melden.
+
+## Aktueller Schwerpunkt: HACS-Grundmodul
+
+Zuerst eine einfache, belastbare Grundlage: Energiemanager benennen, Anlagen und elektrische Anschlüsse zuordnen, gemeinsame Verbindungen und Geräte verwalten sowie eine gemeinsame Datenhaltung verwenden. Prognose, Kosten und Optimierung bleiben darauf aufbauende Fachfunktionen. Die folgenden historischen Abschnitte sind Entwicklungsnachweise, keine zusätzliche Liste gleichzeitig zu bauender Funktionen.
+
+Im Entwicklungsstand (Main) vorhanden: HA-Seitenleiste und Projektverwaltung mit Format 2, zentrale SQLite-Konfigurationsablage mit projekt-/modulgebundenem Zugang, ausdrückliche Fachmodulregistrierung sowie ein gemeinsamer lesender Besitzer für Modbus TCP/Gateway und RTU-over-TCP. Gelieferte HA-/MQTT-Leistungswerte können offline geprüft werden. Das bedeutet noch keine laufende Messwerterfassung, fertige MQTT-Brokerverbindung oder USB-/Solarman-Unterstützung. HACS-Produktversion bleibt 0.6.0; neuere Main-Commits sind kein neues Release.
+
+### Nächste zusammenhängende Arbeitspakete
+
+1. **Gemeinsame Messhistorie im Grundmodul:** Zuerst einen eigenen Vertrag für Zeitreihen ergänzen; Konfigurationsdokumente nicht still als unbegrenzte Historie verwenden. Projekt-/Netzanschluss-/Kanal-/Quellenbezug, Mess- und Empfangszeit, Einheit, Qualität und Konfigurationsbezug müssen erhalten bleiben. Schreib-/Lesemengen und Zeitbereiche begrenzen, Lücken sichtbar lassen und Wiederholungen/Korrekturen ausdrücklich behandeln. Bestehende Datenbanken nur über eine geprüfte Migration erweitern. Abnahme zunächst mit temporärer SQLite und synthetischen Messungen; kein automatisches Sammeln beim Setup, Import oder Status.
+2. **Fehlende gemeinsam genutzte Kommunikation:** USB/RS485, MQTT-Broker und Solarman als getrennte lesende Adapter an den vorhandenen Lebensdauer-/Quellenvertrag anschließen. Zunächst jeweils ein vollständiger, isoliert prüfbarer Adapter statt mehrerer halbfertiger Oberflächen. Kein zweiter RTU-Master, keine Zugangsdaten im Projekt oder in Git und keine Behauptung physischer Kompatibilität aus einem Simulationstest. Konkrete Geräte benötigen dokumentierte Parameter und eine spätere ausdrückliche Leseabnahme.
+3. **Messwerte und Diagramme einfach zugänglich machen:** Auf dem gemeinsamen Historien-/Qualitätsvertrag aufbauen. Messwertherkunft, Einheit, Zeitpunkt und fehlende Daten erkennbar halten. Einrichtung weiterhin vom Namen über Anlage/Anschluss zur Messquelle führen; Expertenfelder nur auf Wunsch. Desktop und Mobilansicht vor einer UI-Übernahme prüfen. Bestehende Sensor-Simulation bleibt eine optionale Fachfunktion.
+
+Jeder Lauf nimmt einen begrenzten Teil eines Pakets oder einen belegten Fehler. Die Punkte sind noch offen, keine fertigen Fähigkeiten. Erst danach Prognosequellen und wirtschaftliche Planung weiter in die normale Oberfläche führen. Ein Produktionsadapter, reale Prognosegüte, Mehrspeicherplanung und Live-Steuerung sind weiterhin nicht durch diese Basis zugesichert.
 
 ## Erledigter Ausgangspunkt 0.1
 
@@ -21,7 +35,7 @@ Stand: 2026-11-28. Dieser Plan steuert die weitere Entwicklung in diesem Chat un
 - [x] Bedienbarer deutscher Oberflächenprototyp und validierter Planimport.
 - [x] Python-, JavaScript- und echte HA-Laufzeitprüfungen auf GitHub erfolgreich.
 
-## Aktueller Schritt 0.2: Preisquellen
+## Abgeschlossener Schritt 0.2: Preisquellen
 
 - [x] Bezug und Einspeisung getrennt auswählen: vorhandene Prognosepreise, HA-Sensor, JSON-URL, Festpreis oder SMARD.
 - [x] Einheiten und Tariftransformationen ausdrücklich konfigurieren; keine Vermischung von EUR/MWh, ct/kWh und EUR/kWh.
@@ -33,7 +47,7 @@ Stand: 2026-11-28. Dieser Plan steuert die weitere Entwicklung in diesem Chat un
 
 V0.2 ist implementiert und lokal mit 83 Python-Tests sowie JavaScript- und Oberflächenprüfungen getestet. Die erweiterte echte HA-Laufzeitprüfung ist im GitHub-Lauf 41618373561 auf Commit e02b711 erfolgreich. Die lokale Vorschau ruft keine Preise ab; die aktive Integration kann konfigurierte Quellen lesen. Der SMARD-Nutzungsstatus ist in PRICE_SOURCES.md dokumentiert.
 
-## Überarbeitete Arbeitsliste nach Logikprüfung
+## Entwicklungsnachweise (neueste zuerst)
 
 Nutzbarer Offline-Rücktest am 28.11.2026: `tools/check_load_forecast.py` verbindet den Lastmittelwert-Normalisierer mit dem vorhandenen rollierenden Baseline-Vergleich. Explizite lokale Datei, Format 1, 8-MiB-Lesegrenze, eindeutige JSON-Schlüssel, ausdrücklich gewählte Ortszeitzone und 1–384 zusammenhängende UTC-Zielintervalle. Ausgabe als UTF-8-JSON mit Quellenkennung, Annahmen, Modell-/Baseline-MAE/Bias und derselben vollständigen Istkohorte. Fehlende Messung/Historie/Vergleichswerte führen zum gesamten Fehler, nicht zu einer gekürzten Auswahl. Keine I/O außer der ausdrücklich angegebenen Datei und Standardausgabe; keine HA-, Provider-, Datenbank- oder Geräteverbindung. Dokumentation mit synthetischem Beispiel: LOAD_FORECAST_CHECK.md. Produktive GUI-/Provideranbindung bleibt offen.
 

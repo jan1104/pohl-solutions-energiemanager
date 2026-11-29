@@ -1,5 +1,7 @@
 # Nächste Entwicklungsschritte
 
+Aktueller Schwerpunkt ist das einfache HACS-Grundmodul. Die Preisquellen unter 0.2 sind bereits implementiert und kein aktueller offener Meilenstein. Der priorisierte nächste Ablauf steht in [WORK_PLAN.md](WORK_PLAN.md): gemeinsame Messhistorie, fehlende gemeinsam genutzte lesende Kommunikationsadapter und darauf aufbauende Messwert-/Diagrammansicht. Diese Funktionen sind noch offen; vorhandene Konfigurationsspeicherung und Offline-Adapter ersetzen keine automatische Erfassung. Prognose und Planung werden anschließend als Fachfunktionen weiter angebunden. HACS-Produktversion bleibt 0.6.0; Main-Änderungen sind kein neues Release.
+
 ## 0.1 — überprüfbare Grundlage
 
 Rechenkern, Szenariodaten, Kostenmodell, historische Lastprofilhilfe, HA-Einrichtung und UI-Prototyp. Lokale Kern-/Eingabetests und Browserlogik werden ausgeführt. Vollständiger HA-Start und Verhalten in einer echten Testinstanz sind zusätzlich zu prüfen; unter dem lokalen Windows-System konnte HA wegen plattformabhängiger Abhängigkeiten nicht vollständig gestartet werden.
