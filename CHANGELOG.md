@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Ersten reinen Vertrag für gemeinsame Leistungshistorie ergänzt: unveränderliche kW-Punktmessungen mit Projekt-/Quellen-/Revisionsbezug, getrennten UTC-Zeiten und ausdrücklicher Qualität. Begrenzte Batches prüfen Datensatzkennungen; noch keine Datenbankänderung oder automatische Erfassung.
+
 - Arbeitsplan auf das HACS-Grundmodul ausgerichtet: abgeschlossene Preisquellen von offenen Schritten für gemeinsame Messhistorie, lesende Kommunikation und einfache Diagramme getrennt. Dokumentationsänderung ohne neue Produktfunktion oder Veröffentlichung.
 
 - Lokaler Lastprognose-Rücktest als Entwicklerwerkzeug: ausdrücklich gelieferte historische Mittelwerte aus einer begrenzten JSON-Datei gegen die 168-Stunden-Baseline prüfen und gleiche Zielintervalle samt Fehlermaßen ausgeben. Keine HA-/Geräteverbindung, Speicherung oder Aussage über reale Prognosegüte.

@@ -12,6 +12,7 @@ Auswählbare Bezugs-/Einspeisequellen, JSON-URL, HA-Sensor, Festpreis, beobachte
 
 ## Danach — echte Datengrundlage
 
+- Erster reiner Leistungshistorienvertrag implementiert: [HISTORY_CONTRACT.md](HISTORY_CONTRACT.md). Unveränderliche Punktwerte mit Herkunft, UTC-Zeiten und Qualität sowie begrenzte Batches; Persistenz, Migration und Erfassung bleiben offen.
 - Planer prüft abgeleitete Kosten, laufende Pfadwerte, Gesamtkosten/Baseline und Ersparnis auf Endlichkeit. Nicht darstellbare Berechnungen werden vollständig abgewiesen; keine Ersatzpreise oder still ausgelassenen Kandidaten.
 - Direkter Planer verlangt positive darstellbare UTC-Intervalle mit exakt anschließenden Grenzen. Auch kleine Lücken/Überlappungen werden abgewiesen; gekürzte HA-Intervalle und Zeitumstellung sind durch Regressionen abgesichert.
 - Gesperrte Feldnamen werden auch im Legacy-Browserpfad mit denselben relevanten Unicode-Faltungen wie im Backend geprüft. Keine Änderung gültiger Projektzuordnungen.
