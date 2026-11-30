@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Optionale Historientabellen ausdrücklich und atomar in der gemeinsamen SQLite-Datenbank installieren. Eigene Komponentenversion, Projekt-Revisions-Fremdschlüssel und strikte Schema-/Konfliktprüfung; Konfiguration und globale Datenbankversion bleiben unverändert. Noch keine Messdaten-API oder automatische Installation in HA.
+
 - Ersten reinen Vertrag für gemeinsame Leistungshistorie ergänzt: unveränderliche kW-Punktmessungen mit Projekt-/Quellen-/Revisionsbezug, getrennten UTC-Zeiten und ausdrücklicher Qualität. Begrenzte Batches prüfen Datensatzkennungen; noch keine Datenbankänderung oder automatische Erfassung.
 
 - Arbeitsplan auf das HACS-Grundmodul ausgerichtet: abgeschlossene Preisquellen von offenen Schritten für gemeinsame Messhistorie, lesende Kommunikation und einfache Diagramme getrennt. Dokumentationsänderung ohne neue Produktfunktion oder Veröffentlichung.
