@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Validierte Projektkonfigurationen ausdrücklich und unveränderlich für die spätere Messhistorie archivieren. Kanonische Inhaltsrevision entspricht dem Projektstore; identische Wiederholungen schreiben nichts, Konflikte werden nicht überschrieben. Einzelabruf prüft Struktur, Projekt-ID und SHA. Keine Messpunkterfassung oder HA-Aktivierung.
+
 - Optionale Historientabellen ausdrücklich und atomar in der gemeinsamen SQLite-Datenbank installieren. Eigene Komponentenversion, Projekt-Revisions-Fremdschlüssel und strikte Schema-/Konfliktprüfung; Konfiguration und globale Datenbankversion bleiben unverändert. Noch keine Messdaten-API oder automatische Installation in HA.
 
 - Ersten reinen Vertrag für gemeinsame Leistungshistorie ergänzt: unveränderliche kW-Punktmessungen mit Projekt-/Quellen-/Revisionsbezug, getrennten UTC-Zeiten und ausdrücklicher Qualität. Begrenzte Batches prüfen Datensatzkennungen; noch keine Datenbankänderung oder automatische Erfassung.

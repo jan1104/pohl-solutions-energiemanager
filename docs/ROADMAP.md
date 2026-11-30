@@ -12,7 +12,7 @@ Auswählbare Bezugs-/Einspeisequellen, JSON-URL, HA-Sensor, Festpreis, beobachte
 
 ## Danach — echte Datengrundlage
 
-- Reiner Leistungshistorienvertrag und ausdrücklich installierbares SQLite-Komponentenschema implementiert: [HISTORY_CONTRACT.md](HISTORY_CONTRACT.md), [HISTORY_STORAGE.md](HISTORY_STORAGE.md). Unveränderliche Punktwerte sowie atomare optionale Schema-Erweiterung; Archiv-/Schreib-/Lese-API und Erfassung bleiben offen.
+- Reiner Leistungshistorienvertrag, ausdrücklich installierbares SQLite-Komponentenschema und unveränderliches Konfigurationsarchiv implementiert: [HISTORY_CONTRACT.md](HISTORY_CONTRACT.md), [HISTORY_STORAGE.md](HISTORY_STORAGE.md). Archiviert werden ausdrücklich gelieferte validierte Projekte mit Inhaltsrevision. Messpunkt-Schreib-/Lese-API und Erfassung bleiben offen.
 - Planer prüft abgeleitete Kosten, laufende Pfadwerte, Gesamtkosten/Baseline und Ersparnis auf Endlichkeit. Nicht darstellbare Berechnungen werden vollständig abgewiesen; keine Ersatzpreise oder still ausgelassenen Kandidaten.
 - Direkter Planer verlangt positive darstellbare UTC-Intervalle mit exakt anschließenden Grenzen. Auch kleine Lücken/Überlappungen werden abgewiesen; gekürzte HA-Intervalle und Zeitumstellung sind durch Regressionen abgesichert.
 - Gesperrte Feldnamen werden auch im Legacy-Browserpfad mit denselben relevanten Unicode-Faltungen wie im Backend geprüft. Keine Änderung gültiger Projektzuordnungen.

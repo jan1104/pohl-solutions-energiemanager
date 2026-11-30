@@ -1,10 +1,14 @@
 """Explicit optional history-schema migration in the shared SQLite file.
 
-No constructor I/O, implicit initialization, sample capture or persistence API.
+No constructor I/O, implicit initialization or sample capture/write API.
 Synchronous operations belong in an executor when called from Home Assistant.
 """
 
-from .storage import SQLiteStorage, StorageSchemaError
+from hashlib import sha256
+import re
+
+from .project_v2 import validate_project_document
+from .storage import SQLiteStorage, StorageConflict, StorageSchemaError, _decode, _encode, _identifier
 
 HISTORY_SCHEMA_VERSION = 1
 _SCHEMA = (
@@ -83,3 +87,52 @@ class PowerHistoryStorage:
                 connection.execute('INSERT INTO power_history_meta VALUES (?,?)',
                                    (1, HISTORY_SCHEMA_VERSION))
             self._check_schema(connection)
+
+    def archive_project(self, project) -> str:
+        """Explicitly retain a validated immutable mapping, returning its SHA.
+
+        Preparation is detached before database work. This neither changes the
+        active project nor proves that a submitted sample belongs to it.
+        """
+        snapshot = validate_project_document(project)
+        body = _encode(snapshot)
+        revision = sha256(body.encode('utf-8')).hexdigest()
+        key = (snapshot['id'], revision)
+        with self._storage._transaction() as connection:
+            self._check_schema(connection)
+            old = connection.execute(
+                'SELECT body FROM power_history_revisions WHERE project_id=? AND project_revision=?',
+                key).fetchone()
+            if old is None:
+                connection.execute('INSERT INTO power_history_revisions VALUES (?,?,?)', (*key, body))
+            elif old[0] != body:
+                raise StorageConflict('Archived project revision has conflicting content')
+        return revision
+
+    def get_project(self, project_id, project_revision):
+        """Read one explicit archive key with strict content/revision verification.
+
+        A missing key is None. Corrupt content is an error, never a replacement
+        with the currently active project or a partially decoded configuration.
+        """
+        _identifier(project_id)
+        if not isinstance(project_revision, str) or not re.fullmatch(r'[0-9a-f]{64}', project_revision):
+            raise ValueError('An explicit project content revision is required')
+        with self._storage._connection() as connection:
+            connection.execute('BEGIN')
+            self._storage._check_database(connection)
+            self._check_schema(connection)
+            row = connection.execute(
+                'SELECT body FROM power_history_revisions WHERE project_id=? AND project_revision=?',
+                (project_id, project_revision)).fetchone()
+        if row is None:
+            return None
+        try:
+            body = row[0]
+            snapshot = validate_project_document(_decode(body))
+            if (snapshot['id'] != project_id or _encode(snapshot) != body
+                    or sha256(body.encode('utf-8')).hexdigest() != project_revision):
+                raise ValueError('Archive key does not match content')
+        except (ValueError, UnicodeError, RecursionError, OverflowError):
+            raise ValueError('Archived project revision contains invalid content') from None
+        return snapshot

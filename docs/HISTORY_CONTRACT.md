@@ -1,6 +1,6 @@
 # Vertrag für primäre Leistungshistorie
 
-`core/history.py` ist der erste reine Datenbaustein für die gemeinsame Messhistorie im Grundmodul. Er prüft und friert ausdrücklich übergebene Datensätze ein. Er öffnet keine Datenbank, Datei oder Geräteverbindung und startet keine Erfassung. Es gibt noch keine Persistenz, Migration, HA-Anbindung oder Diagrammabfrage. Die bestehende gemeinsame SQLite-Konfigurationsablage bleibt unverändert.
+`core/history.py` ist der erste reine Datenbaustein für die gemeinsame Messhistorie im Grundmodul. Er prüft und friert ausdrücklich übergebene Datensätze ein. Er öffnet keine Datenbank, Datei oder Geräteverbindung und startet keine Erfassung. Die gesonderte optionale Schema-Erweiterung mit Konfigurationsarchiv steht in [HISTORY_STORAGE.md](HISTORY_STORAGE.md). Es gibt noch keine Persistenz-API für Messpunkte, HA-Anbindung oder Diagrammabfrage. Die bestehende gemeinsame SQLite-Konfigurationsablage bleibt unverändert.
 
 ## Ein Datensatz
 
