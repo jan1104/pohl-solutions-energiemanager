@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Primäre Leistungspunkte ausdrücklich in begrenzten atomaren Batches speichern. Messstelle, Kanal und Netzanschluss gegen die archivierte Konfiguration prüfen; identische Wiederholungen schreiben nichts, Konflikte rollen die ganze Batch zurück. Keine automatische Erfassung oder HA-Aktivierung.
+
 - Validierte Projektkonfigurationen ausdrücklich und unveränderlich für die spätere Messhistorie archivieren. Kanonische Inhaltsrevision entspricht dem Projektstore; identische Wiederholungen schreiben nichts, Konflikte werden nicht überschrieben. Einzelabruf prüft Struktur, Projekt-ID und SHA. Keine Messpunkterfassung oder HA-Aktivierung.
 
 - Optionale Historientabellen ausdrücklich und atomar in der gemeinsamen SQLite-Datenbank installieren. Eigene Komponentenversion, Projekt-Revisions-Fremdschlüssel und strikte Schema-/Konfliktprüfung; Konfiguration und globale Datenbankversion bleiben unverändert. Noch keine Messdaten-API oder automatische Installation in HA.

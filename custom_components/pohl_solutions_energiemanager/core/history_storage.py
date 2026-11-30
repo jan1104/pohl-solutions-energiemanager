@@ -1,12 +1,14 @@
 """Explicit optional history-schema migration in the shared SQLite file.
 
-No constructor I/O, implicit initialization or sample capture/write API.
+No constructor I/O, implicit initialization or automatic sample capture.
 Synchronous operations belong in an executor when called from Home Assistant.
 """
 
 from hashlib import sha256
+import json
 import re
 
+from .history import prepare_power_history_batch
 from .project_v2 import validate_project_document
 from .storage import SQLiteStorage, StorageConflict, StorageSchemaError, _decode, _encode, _identifier
 
@@ -34,6 +36,35 @@ _SCHEMA = (
      'CREATE INDEX power_history_lookup ON power_history_samples '
      '(project_id,grid_id,channel_id,recorded_at,record_id)'),
 )
+
+_SAMPLE_COLUMNS = ('project_id,record_id,grid_id,measurement_id,channel_id,source_id,'
+                   'project_revision,recorded_at,measured_at,received_at,power_kw,issues')
+
+
+def _archived_project(body, project_id, project_revision):
+    try:
+        snapshot = validate_project_document(_decode(body))
+        if (snapshot['id'] != project_id or _encode(snapshot) != body
+                or sha256(body.encode('utf-8')).hexdigest() != project_revision):
+            raise ValueError('Archive key does not match content')
+    except (ValueError, UnicodeError, RecursionError, OverflowError):
+        raise ValueError('Archived project revision contains invalid content') from None
+    return snapshot
+
+
+def _archive_key(project_id, project_revision):
+    _identifier(project_id)
+    if not isinstance(project_revision, str) or not re.fullmatch(r'[0-9a-f]{64}', project_revision):
+        raise ValueError('An explicit project content revision is required')
+
+
+def _sample_row(sample):
+    def stamp(value):
+        return value.isoformat(timespec='microseconds') if value is not None else None
+    return (sample.project_id, sample.record_id, sample.grid_id, sample.measurement_id,
+            sample.channel_id, sample.source_id, sample.project_revision,
+            stamp(sample.recorded_at), stamp(sample.measured_at), stamp(sample.received_at),
+            sample.power_kw, json.dumps(sample.issues, ensure_ascii=False, separators=(',', ':')))
 
 
 class PowerHistoryStorage:
@@ -115,9 +146,7 @@ class PowerHistoryStorage:
         A missing key is None. Corrupt content is an error, never a replacement
         with the currently active project or a partially decoded configuration.
         """
-        _identifier(project_id)
-        if not isinstance(project_revision, str) or not re.fullmatch(r'[0-9a-f]{64}', project_revision):
-            raise ValueError('An explicit project content revision is required')
+        _archive_key(project_id, project_revision)
         with self._storage._connection() as connection:
             connection.execute('BEGIN')
             self._storage._check_database(connection)
@@ -127,12 +156,47 @@ class PowerHistoryStorage:
                 (project_id, project_revision)).fetchone()
         if row is None:
             return None
-        try:
-            body = row[0]
-            snapshot = validate_project_document(_decode(body))
-            if (snapshot['id'] != project_id or _encode(snapshot) != body
-                    or sha256(body.encode('utf-8')).hexdigest() != project_revision):
-                raise ValueError('Archive key does not match content')
-        except (ValueError, UnicodeError, RecursionError, OverflowError):
-            raise ValueError('Archived project revision contains invalid content') from None
-        return snapshot
+        return _archived_project(row[0], project_id, project_revision)
+
+    def append_samples(self, project_id, project_revision, records) -> int:
+        """Atomically append one explicitly scoped batch, returning new row count.
+
+        Exact repeats are idempotent. Conflicting identities abort the entire
+        batch, never update old data. Mapping is checked against one archived
+        revision; source identity and delivered quality remain caller assertions.
+        """
+        _archive_key(project_id, project_revision)
+        samples = prepare_power_history_batch(records)
+        if any(s.project_id != project_id or s.project_revision != project_revision for s in samples):
+            raise ValueError('History batch must match its explicit project and revision')
+        rows = tuple(_sample_row(sample) for sample in samples)
+        inserted = 0
+        with self._storage._transaction() as connection:
+            self._check_schema(connection)
+            archived = connection.execute(
+                'SELECT body FROM power_history_revisions WHERE project_id=? AND project_revision=?',
+                (project_id, project_revision)).fetchone()
+            if archived is None:
+                raise ValueError('Referenced project revision must be archived before samples')
+            project = _archived_project(archived[0], project_id, project_revision)
+            measurements = {m['id']: m for m in project['measurements']}
+            channels = {c['id']: c for c in project['channels']}
+            nodes = {n['id']: n for n in project['nodes']}
+            for sample, row in zip(samples, rows, strict=True):
+                measurement = measurements.get(sample.measurement_id)
+                if (measurement is None or measurement['channel_id'] != sample.channel_id
+                        or nodes[measurement['node_id']]['grid_id'] != sample.grid_id):
+                    raise ValueError('History sample does not match its archived measurement mapping')
+                if (not sample.issues
+                        and channels[sample.channel_id]['source']['kind'] == 'unconfigured'):
+                    raise ValueError('Valid history samples require a configured source')
+                old = connection.execute(
+                    f'SELECT {_SAMPLE_COLUMNS} FROM power_history_samples WHERE project_id=? AND record_id=?',
+                    (project_id, sample.record_id)).fetchone()
+                if old is None:
+                    connection.execute(f'INSERT INTO power_history_samples ({_SAMPLE_COLUMNS}) '
+                                       'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', row)
+                    inserted += 1
+                elif old != row:
+                    raise StorageConflict('Power history record identity has conflicting content')
+        return inserted

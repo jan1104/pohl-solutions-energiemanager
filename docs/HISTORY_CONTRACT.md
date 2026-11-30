@@ -1,6 +1,6 @@
 # Vertrag für primäre Leistungshistorie
 
-`core/history.py` ist der erste reine Datenbaustein für die gemeinsame Messhistorie im Grundmodul. Er prüft und friert ausdrücklich übergebene Datensätze ein. Er öffnet keine Datenbank, Datei oder Geräteverbindung und startet keine Erfassung. Die gesonderte optionale Schema-Erweiterung mit Konfigurationsarchiv steht in [HISTORY_STORAGE.md](HISTORY_STORAGE.md). Es gibt noch keine Persistenz-API für Messpunkte, HA-Anbindung oder Diagrammabfrage. Die bestehende gemeinsame SQLite-Konfigurationsablage bleibt unverändert.
+`core/history.py` ist der erste reine Datenbaustein für die gemeinsame Messhistorie im Grundmodul. Er prüft und friert ausdrücklich übergebene Datensätze ein. Er öffnet keine Datenbank, Datei oder Geräteverbindung und startet keine Erfassung. Die gesonderte optionale Schema-Erweiterung mit Konfigurationsarchiv und ausdrücklicher Batch-Schreibfunktion steht in [HISTORY_STORAGE.md](HISTORY_STORAGE.md). HA-Anbindung und Diagrammabfrage bleiben offen. Die bestehende gemeinsame SQLite-Konfigurationsablage bleibt unverändert.
 
 ## Ein Datensatz
 
@@ -36,8 +36,8 @@ Ein Punkt darf nicht direkt als 15-Minuten-Mittel oder Energiemenge behandelt we
 
 `prepare_power_history_batch(records)` akzeptiert eine Liste oder ein Tupel mit 1–256 geprüften Datensätzen und liefert ein unabhängiges Tupel. Die Reihenfolge bleibt erhalten. Es werden keine Quellen zusammengeführt, Zeitpunkte sortiert oder Lücken aufgefüllt. Mehrere Kanäle, Quellen oder Qualitätsereignisse dürfen denselben Messzeitpunkt besitzen.
 
-Innerhalb eines Batches ist `(project_id, record_id)` eindeutig. Wiederholt sich dieses Paar, scheitert der gesamte Batch, auch bei identischen Werten oder anderen Grid-/Kanalangaben. Dasselbe `record_id` in unterschiedlichen Projekten bleibt unabhängig. Es gibt noch keine Entscheidung über erneute Übertragung, Idempotenz oder Korrektur bereits gespeicherter Datensätze zwischen Batches.
+Innerhalb eines Batches ist `(project_id, record_id)` eindeutig. Wiederholt sich dieses Paar, scheitert der gesamte Batch, auch bei identischen Werten oder anderen Grid-/Kanalangaben. Dasselbe `record_id` in unterschiedlichen Projekten bleibt unabhängig. Die ausdrückliche Speicher-API behandelt identische Wiederholungen zwischen Batches idempotent und weist widersprüchliche Inhalte ab; Details stehen in HISTORY_STORAGE.md.
 
 ## Nächster Schritt zur gemeinsamen Datenbank
 
-Der vorhandene Konfigurationsspeicher wird nicht als unbegrenzte Messhistorie verwendet. Ein eigener Zeitreihenspeicher braucht eine geprüfte Migration, festen Projekt-/Quellenbezug, zugängliche Konfigurationsrevisionen, ausdrückliche Wiederholungs-/Korrekturregeln sowie begrenzte Zeitbereichsabfragen und Aufbewahrung. Tests müssen Rollback, Wiederöffnen, parallele Zugriffe und unveränderte Konfigurationen abdecken. Erst danach folgen Runtime-Erfassung, Qualitätsdarstellung und Diagramme. Setup, Import und Status dürfen dadurch keine Gerätezugriffe auslösen.
+Der vorhandene Konfigurationsspeicher wird nicht als unbegrenzte Messhistorie verwendet. Die optionale Speicherkomponente mit Migration, Konfigurationsarchiv und atomarer Schreibfunktion ist in HISTORY_STORAGE.md beschrieben; Rollback, Wiederöffnen, parallele Zugriffe und Erhalt der Konfiguration werden mit temporären Datenbanken geprüft. Begrenzte Zeitbereichsabfragen, Aufbewahrung und gesonderte Korrekturbeziehungen bleiben offen. Erst danach folgen Runtime-Erfassung, Qualitätsdarstellung und Diagramme. Setup, Import und Status dürfen dadurch keine Gerätezugriffe auslösen.
