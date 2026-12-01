@@ -1,6 +1,6 @@
 # Ausdrückliche Installation des Historien-Schemas
 
-`core/history_storage.py` ergänzt eine optionale, eigenständig versionierte Historienkomponente in derselben SQLite-Datei wie die vorhandene Projekt-/Modulkonfiguration. Schema, ausdrückliche Konfigurationsarchiv-API und eine atomare Batch-Schreibfunktion sind implementiert. Es gibt noch keine Messdaten-Leseschnittstelle, Erfassung, Aufbewahrung oder HA-Bedienung. Der reine Datensatzvertrag steht in [HISTORY_CONTRACT.md](HISTORY_CONTRACT.md).
+`core/history_storage.py` ergänzt eine optionale, eigenständig versionierte Historienkomponente in derselben SQLite-Datei wie die vorhandene Projekt-/Modulkonfiguration. Schema, ausdrückliche Konfigurationsarchiv-API, atomare Batch-Schreibfunktion und begrenzte Bereichsabfragen sind implementiert. Erfassung, Aufbewahrung und HA-Bedienung bleiben offen. Der reine Datensatzvertrag steht in [HISTORY_CONTRACT.md](HISTORY_CONTRACT.md).
 
 ## Eigentümer und Aktivierung
 
@@ -18,8 +18,8 @@ Installiert werden:
 | --- | --- |
 | `power_history_meta` | Genau eine Versionszeile für die Historienkomponente. |
 | `power_history_revisions` | Unveränderliche Projektkonfigurationen, Schlüssel aus Projekt und Inhaltsrevision. Ausdrückliche Archivierungs-/Prüf-API implementiert. |
-| `power_history_samples` | Primäre kW-Punkte mit Herkunft, getrennten Zeiten und Qualität. Batch-Schreib-API implementiert, Lese-API noch offen. |
-| `power_history_lookup` | Index aus Projekt, Netzanschluss, Kanal, Erfassungszeit und Datensatzkennung für spätere begrenzte Abfragen. Noch kein Diagramm-/Abfragevertrag. |
+| `power_history_samples` | Primäre kW-Punkte mit Herkunft, getrennten Zeiten und Qualität. Batch-Schreib-API und begrenzte Bereichsabfrage implementiert. |
+| `power_history_lookup` | Index aus Projekt, Netzanschluss, Kanal, Erfassungszeit und Datensatzkennung für die Bereichsabfrage. Diagrammansicht noch offen. |
 
 Ein Punkt verweist per Fremdschlüssel auf genau `(project_id, project_revision)` seines Konfigurationsarchivs. Eine identische Revision in einem anderen Projekt reicht nicht. Referenzierte Archivzeilen können nicht still gelöscht werden; es gibt kein `CASCADE` auf Konfigurationsbereiche. Das ersetzt keine spätere Prüfung des tatsächlichen Projektinhalts, Messorts oder Kanals. Zeitstempel-/JSON-Kodierung und vollständige fachliche Schreibprüfung müssen vor einer Daten-API festgelegt werden.
 
@@ -43,6 +43,18 @@ Die Rückgabe zählt nur neu eingefügte Zeilen. Eine exakt gleiche Wiederholung
 
 Der Aufruf ändert keine aktuelle Projekt-/Modulkonfiguration und löst keine Gerätezugriffe aus. Quellenidentität, gelieferte Werte und gerätespezifische Qualität bleiben Angaben des vertrauenswürdigen Aufrufers; die Zuordnungsprüfung beweist weder Verdrahtung noch Messrichtigkeit oder Authentizität einer Quelle. Der aktive Projektstand wird nicht still als Ersatz für den ausdrücklich angeforderten Archivstand verwendet.
 
+## Begrenzte Bereiche konsistent lesen
+
+`read_samples(project_id, grid_id, channel_id, *, start, end, limit=256, after=None)` liefert ein unveränderliches Tupel aus höchstens 256 `PowerHistorySample`-Datensätzen. Projekt, Netzanschluss und Kanal müssen ausdrücklich angegeben werden. `start` und `end` benötigen eine Zeitzone und werden vor jeder Abfrage nach UTC normalisiert. Der Bereich ist nach **Erfassungszeit `recorded_at`** halb offen: `start <= recorded_at < end`, höchstens 31 verstrichene Tage. Das ist keine Abfrage nach Geräte-Messzeit und kein lokaler Kalendermonat. Mess- und Empfangszeit bleiben getrennte Felder.
+
+Die Reihenfolge ist `(recorded_at, record_id)`. Für die nächste Seite den letzten Datensatz als `after=(last.recorded_at, last.record_id)` verwenden. Der Cursor ist exklusiv und muss innerhalb desselben angefragten Bereichs liegen; seine Kennung muss nicht tatsächlich gespeichert sein. `limit` ist eine echte Ganzzahl von 1 bis 256. Eine leere Seite ist `()`, kein Nullverbrauch. Zwischen getrennten Seiten besteht kein eingefrorener Gesamtbestand: Spätere Einfügungen vor dem Cursor erfordern einen neuen Scan. Der Aufrufer behält denselben Scope und Zeitraum für eine fortgesetzte Abfrage bei.
+
+Eine Seite liest globale Kennung, Komponentenschema, Punktzeilen und ihre Konfigurationsarchive in **einer** SQLite-Lesetransaktion. Verschiedene archivierte Revisionen dürfen vorkommen. Jede benötigte Revision wird einmal geprüft; vollständige Projektbäume werden nacheinander verarbeitet und nicht über Revisionen hinweg gesammelt. Dies ist eine begrenzte synchrone Kernabfrage, kein Nachweis der Laufzeit auf Raspberry-Pi-Hardware.
+
+Jede zurückzugebende Zeile wird erneut durch den Datensatzvertrag geprüft und mit ihrer kanonischen Speicherform verglichen. Nichtkanonische Zeitformate, fehlerhaftes/überlanges Qualitäts-JSON, nicht endliche Werte, fehlende Archive und falsche archivierte Zuordnungen führen zum Fehler der ganzen Seite ohne Teilrückgabe oder Reparatur. Die Prüfung umfasst die ausgewählten Zeilen, keine vollständige Untersuchung anderer Datenbankbereiche. Ungültige Messqualität bleibt als `None` samt Problemen sichtbar. Ein ehemals gültiger historischer Punkt wird nicht als frisch für heutige Regelung ausgegeben.
+
+Es gibt keine Lückenfüllung, Mittelwertbildung oder Annahme durchgehender Messabdeckung. Nicht gespeicherte Intervalle bleiben fehlend; Punkte werden nicht still in 15-Minuten-Prognosen umgewandelt. Der lesende Aufruf installiert oder archiviert nichts und ändert keine Daten.
+
 ## Atomare Installation und Wiederholung
 
 Der vorhandene Speicherbesitzer beginnt `BEGIN IMMEDIATE` und prüft die globale Datenbankkennung/-version, bevor Historienobjekte untersucht werden. Tabellen, Index, Versionszeile und abschließende Prüfung liegen in derselben Transaktion. Es wird kein `executescript` mit implizitem Commit verwendet. Bei einem Fehler werden alle neuen Objekte und Metadaten zurückgerollt; bestehende Konfigurationsdokumente bleiben erhalten.
@@ -53,4 +65,4 @@ Konkurrierende Installationen werden über die gemeinsame SQLite-Schreibtransakt
 
 ## Noch offen
 
-Nächster Schritt sind konsistente begrenzte Bereichsabfragen mit erkennbaren Qualitätsproblemen und Lücken. Danach folgen Aufbewahrung, asynchrone Modul-/HA-Anbindung und Diagramme. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrückliche Schreibfunktion aufrufen.
+Nächster Schritt ist der asynchrone projektgebundene Zugang für vertrauenswürdige Module beziehungsweise die HA-Laufzeit. Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme bleiben offen. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrücklichen Kernfunktionen aufrufen.

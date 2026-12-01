@@ -5,10 +5,11 @@ Synchronous operations belong in an executor when called from Home Assistant.
 """
 
 from hashlib import sha256
+from datetime import datetime, timedelta
 import json
 import re
 
-from .history import prepare_power_history_batch
+from .history import PowerHistorySample, _identity, _utc, prepare_power_history_batch
 from .project_v2 import validate_project_document
 from .storage import SQLiteStorage, StorageConflict, StorageSchemaError, _decode, _encode, _identifier
 
@@ -65,6 +66,37 @@ def _sample_row(sample):
             sample.channel_id, sample.source_id, sample.project_revision,
             stamp(sample.recorded_at), stamp(sample.measured_at), stamp(sample.received_at),
             sample.power_kw, json.dumps(sample.issues, ensure_ascii=False, separators=(',', ':')))
+
+
+def _read_sample(row):
+    try:
+        issues = row[11]
+        if not isinstance(issues, str) or len(issues.encode('utf-8')) > 64 * 1024:
+            raise ValueError('Invalid history issues')
+        sample = PowerHistorySample(
+            row[1], row[0], *row[2:7], *(datetime.fromisoformat(value) if value is not None else None
+                         for value in row[7:10]), row[10], json.loads(issues))
+        if _sample_row(sample) != row:
+            raise ValueError('Noncanonical history record')
+    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        raise ValueError('Stored power history record contains invalid content') from None
+    return sample
+
+
+def _mapping_index(project):
+    channels = {c['id']: c for c in project['channels']}
+    nodes = {n['id']: n for n in project['nodes']}
+    return {m['id']: (m['channel_id'], nodes[m['node_id']]['grid_id'],
+                      channels[m['channel_id']]['source']['kind'] != 'unconfigured')
+            for m in project['measurements']}
+
+
+def _check_mapping(sample, mappings):
+    mapping = mappings.get(sample.measurement_id)
+    if mapping is None or mapping[:2] != (sample.channel_id, sample.grid_id):
+        raise ValueError('History sample does not match its archived measurement mapping')
+    if not sample.issues and not mapping[2]:
+        raise ValueError('Valid history samples require a configured source')
 
 
 class PowerHistoryStorage:
@@ -179,17 +211,9 @@ class PowerHistoryStorage:
             if archived is None:
                 raise ValueError('Referenced project revision must be archived before samples')
             project = _archived_project(archived[0], project_id, project_revision)
-            measurements = {m['id']: m for m in project['measurements']}
-            channels = {c['id']: c for c in project['channels']}
-            nodes = {n['id']: n for n in project['nodes']}
+            mappings = _mapping_index(project)
             for sample, row in zip(samples, rows, strict=True):
-                measurement = measurements.get(sample.measurement_id)
-                if (measurement is None or measurement['channel_id'] != sample.channel_id
-                        or nodes[measurement['node_id']]['grid_id'] != sample.grid_id):
-                    raise ValueError('History sample does not match its archived measurement mapping')
-                if (not sample.issues
-                        and channels[sample.channel_id]['source']['kind'] == 'unconfigured'):
-                    raise ValueError('Valid history samples require a configured source')
+                _check_mapping(sample, mappings)
                 old = connection.execute(
                     f'SELECT {_SAMPLE_COLUMNS} FROM power_history_samples WHERE project_id=? AND record_id=?',
                     (project_id, sample.record_id)).fetchone()
@@ -200,3 +224,56 @@ class PowerHistoryStorage:
                 elif old != row:
                     raise StorageConflict('Power history record identity has conflicting content')
         return inserted
+
+    def read_samples(self, project_id, grid_id, channel_id, *, start, end, limit=256, after=None):
+        """Read one bounded snapshot page by recording time, without gap filling.
+
+        Range is [start,end), at most 31 elapsed days. Ordering/cursor use
+        (recorded_at,record_id). Pages are independent snapshots; concurrent
+        earlier inserts require a new scan, not an assumed frozen total history.
+        """
+        for value in (project_id, grid_id, channel_id):
+            _identity(value)
+        start, end = _utc(start), _utc(end)
+        if not timedelta(0) < end - start <= timedelta(days=31):
+            raise ValueError('History range must be positive and at most 31 elapsed days')
+        if type(limit) is not int or not 1 <= limit <= 256:
+            raise ValueError('History page limit must be between 1 and 256')
+        parameters = [project_id, grid_id, channel_id, start.isoformat(timespec='microseconds'),
+                      end.isoformat(timespec='microseconds')]
+        cursor_sql = ''
+        if after is not None:
+            if not isinstance(after, tuple) or len(after) != 2:
+                raise ValueError('History cursor requires a recording time and record ID')
+            cursor_time = _utc(after[0])
+            _identity(after[1])
+            if not start <= cursor_time < end:
+                raise ValueError('History cursor must be inside the requested range')
+            stamp = cursor_time.isoformat(timespec='microseconds')
+            cursor_sql = ' AND (recorded_at>? OR (recorded_at=? AND record_id>?))'
+            parameters.extend((stamp, stamp, after[1]))
+        with self._storage._connection() as connection:
+            connection.execute('BEGIN')
+            self._storage._check_database(connection)
+            self._check_schema(connection)
+            rows = connection.execute(
+                f'SELECT {_SAMPLE_COLUMNS} FROM power_history_samples '
+                'WHERE project_id=? AND grid_id=? AND channel_id=? AND recorded_at>=? AND recorded_at<?'
+                + cursor_sql + ' ORDER BY recorded_at,record_id LIMIT ?', (*parameters, limit)).fetchall()
+            samples = tuple(_read_sample(row) for row in rows)
+            by_revision = {}
+            for sample in samples:
+                by_revision.setdefault(sample.project_revision, []).append(sample)
+            for revision, group in by_revision.items():
+                archived = connection.execute(
+                    'SELECT body FROM power_history_revisions WHERE project_id=? AND project_revision=?',
+                    (project_id, revision)).fetchone()
+                if archived is None:
+                    raise ValueError('History sample references a missing archived configuration')
+                # Only one full project/mapping is retained at a time.
+                project = _archived_project(archived[0], project_id, revision)
+                mappings = _mapping_index(project)
+                for sample in group:
+                    _check_mapping(sample, mappings)
+                del project, mappings, archived
+        return samples
