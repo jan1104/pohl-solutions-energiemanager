@@ -13,7 +13,9 @@ from homeassistant.core import HomeAssistant
 
 from .adapters.modbus_measurement import simulate_modbus_power_measurement
 from .const import DOMAIN
-from .core.module_context import async_module_context
+from .core.history_context import AsyncPowerHistory
+from .core.history_storage import PowerHistoryStorage
+from .core.module_context import _async_complete, async_module_context
 from .core.measurement_binding import simulate_power_measurement
 from .core.project import COLLECTIONS, MAX_BYTES, export_project_json, load_project_json, project_summary, validate_project
 from .core.project_migration import commit_project_v2, preview_project_v2
@@ -163,6 +165,30 @@ class ProjectStore:
                 self._repository, self._hass.async_add_executor_job,
                 self._project["id"], manifest, schema_version=schema_version,
                 compatible_versions=compatible_versions)
+
+    async def async_history_context(self, *, expected_revision):
+        """Explicitly install/archive history and capture this saved project scope.
+
+        Never called by load, import or status. Accepted work drains before the
+        project lock is released, including caller cancellation. The returned
+        context is captured provenance, not an active-project/stop guard.
+        """
+        async with self._lock:
+            if not self._loaded or self._project is None:
+                raise RuntimeError('A saved project is required before opening history storage')
+            if not isinstance(expected_revision, str) or expected_revision != self._revision:
+                raise ProjectConflictError('Projektstand vor der Historienvorbereitung aktualisieren.')
+            project = self._project  # Private immutable adopted snapshot, held under the owner lock.
+
+            def prepare():
+                handle = PowerHistoryStorage(self._repository)
+                handle.initialize()
+                if handle.archive_project(project) != expected_revision:
+                    raise ProjectConflictError('Archivierter Projektstand stimmt nicht mit der Vorbereitung überein.')
+                return handle
+
+            handle = await _async_complete(self._hass.async_add_executor_job, prepare)
+            return AsyncPowerHistory(project['id'], handle, self._hass.async_add_executor_job)
 
     def _adopt_project(self, project):
         # Project objects stay private and are replaced, never edited in place.

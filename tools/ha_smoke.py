@@ -125,6 +125,156 @@ async def revision_cache_checks(hass):
             assert_cached_project_revision(peer)
 
 
+async def project_history_context_checks(hass):
+    """Only an explicit revision-bound request installs optional history storage."""
+    from threading import Event
+
+    from custom_components.pohl_solutions_energiemanager.const import DOMAIN
+    from custom_components.pohl_solutions_energiemanager.core.history import PowerHistorySample
+    from custom_components.pohl_solutions_energiemanager.core.history_context import AsyncPowerHistory
+    from custom_components.pohl_solutions_energiemanager.core.history_storage import PowerHistoryStorage
+    from custom_components.pohl_solutions_energiemanager.core.project_v2 import migrate_project_v1_to_v2
+    from custom_components.pohl_solutions_energiemanager.core.storage import SQLiteStorage
+    from custom_components.pohl_solutions_energiemanager.project_store import ProjectConflictError, ProjectStore
+
+    with tempfile.TemporaryDirectory() as isolated:
+        root = Path(isolated)
+        database = root / ".storage" / f"{DOMAIN}.sqlite3"
+
+        def history_objects():
+            if not database.exists():
+                return []
+            with sqlite3.connect(database) as connection:
+                return connection.execute(
+                    "SELECT name FROM sqlite_master WHERE name LIKE 'power_history_%' ORDER BY name"
+                ).fetchall()
+
+        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))):
+            store = ProjectStore(hass)
+            assert await hass.async_add_executor_job(history_objects) == []
+            for loaded in (False, True):
+                if loaded:
+                    await store.async_load()
+                    store.status()
+                    await store.async_storage_health()
+                try:
+                    await store.async_history_context(expected_revision=store.revision)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("History accepted an unsaved project")
+                assert await hass.async_add_executor_job(history_objects) == []
+
+            # Saving/importing configuration alone must not activate history.
+            await store.async_ensure_project("Synthetic history fixture", "history-fixture")
+            fixture = migrate_project_v1_to_v2(json.loads(
+                (ROOT / "examples/simple-project.json").read_text(encoding="utf-8")))
+            await store.async_import(json.dumps(fixture), expected_revision=store.revision)
+            before = store.snapshot()
+            revision = store.revision
+            store.status()
+            await store.async_storage_health()
+            assert await hass.async_add_executor_job(history_objects) == []
+            try:
+                await store.async_history_context(expected_revision="0" * 64)
+            except ProjectConflictError:
+                pass
+            else:
+                raise AssertionError("History accepted an obsolete content revision")
+            assert await hass.async_add_executor_job(history_objects) == []
+
+            with patch.object(PowerHistoryStorage, "archive_project",
+                              side_effect=sqlite3.OperationalError("Synthetic archive failure")):
+                try:
+                    await store.async_history_context(expected_revision=revision)
+                except sqlite3.OperationalError:
+                    pass
+                else:
+                    raise AssertionError("History preparation hid an archive failure")
+            assert store.snapshot() == before
+            # Installation is optional but durable; an archive failure remains retryable.
+            assert await hass.async_add_executor_job(history_objects)
+
+            context = await store.async_history_context(expected_revision=revision)
+            assert isinstance(context, AsyncPowerHistory)
+            assert context.project_id == fixture["id"]
+            assert context._handle._storage is store._repository
+            assert await context.async_get_project(revision) == fixture
+            assert await hass.async_add_executor_job(history_objects)
+            assert store.snapshot() == before
+
+            recorded = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            sample = PowerHistorySample(
+                "synthetic_quality_point", fixture["id"], "grid_main", "grid_primary",
+                "power_grid", "synthetic_unconfigured_source", revision, recorded,
+                None, None, None, ("source_unconfigured",))
+            assert await context.async_append_samples(revision, [sample]) == 1
+            assert await context.async_read_samples(
+                "grid_main", "power_grid", start=recorded,
+                end=recorded + timedelta(seconds=1)) == (sample,)
+            assert store.snapshot() == before
+
+            def persisted_state():
+                repository = SQLiteStorage(database)
+                namespace = repository.for_module("global", "project", schema_version=2)
+                active = namespace.get("active")
+                with sqlite3.connect(database) as connection:
+                    marker = connection.execute("SELECT * FROM power_history_meta").fetchall()
+                    archives = connection.execute("SELECT COUNT(*) FROM power_history_revisions").fetchone()[0]
+                return active.data, marker, archives
+
+            assert await hass.async_add_executor_job(persisted_state) == (fixture, [(1, 1)], 1)
+            reopened = ProjectStore(hass)
+            await reopened.async_load()
+            assert reopened.snapshot() == before
+            again = await reopened.async_history_context(expected_revision=revision)
+            assert again.project_id == context.project_id
+            assert await again.async_get_project(revision) == fixture
+            assert await again.async_append_samples(revision, [sample]) == 0
+            assert await hass.async_add_executor_job(persisted_state) == (fixture, [(1, 1)], 1)
+            assert reopened.snapshot() == before
+
+            entered, release = Event(), Event()
+            original_archive = PowerHistoryStorage.archive_project
+
+            def gated_archive(handle, project):
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError("History cancellation fixture was not released")
+                return original_archive(handle, project)
+
+            with patch.object(PowerHistoryStorage, "archive_project", gated_archive):
+                preparing = asyncio.create_task(store.async_history_context(expected_revision=revision))
+                try:
+                    assert await hass.async_add_executor_job(entered.wait, 5)
+                    for _ in range(2):
+                        preparing.cancel()
+                        await asyncio.sleep(0)
+                        assert store._lock.locked() and not preparing.done()
+                finally:
+                    release.set()
+                    try:
+                        await preparing
+                    except asyncio.CancelledError:
+                        pass
+            assert not store._lock.locked()
+            assert store.snapshot() == before
+            assert await hass.async_add_executor_job(persisted_state) == (fixture, [(1, 1)], 1)
+
+    # A saved empty project is valid; missing project and empty project differ.
+    with tempfile.TemporaryDirectory() as isolated:
+        root = Path(isolated)
+        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))):
+            empty = ProjectStore(hass)
+            await empty.async_load()
+            await empty.async_ensure_project("Synthetic empty history", "empty-history")
+            before = empty.snapshot()
+            context = await empty.async_history_context(expected_revision=empty.revision)
+            assert context.project_id == "empty-history"
+            assert await context.async_get_project(empty.revision) == json.loads(before["project_json"])
+            assert empty.snapshot() == before
+
+
 async def sqlite_migration_checks(hass):
     """Use real HA executor and real SQLite, isolated from the integration project."""
     from threading import Event
@@ -1228,6 +1378,7 @@ async def main() -> None:
         runner = None
         try:
             await revision_cache_checks(hass)
+            await project_history_context_checks(hass)
             await sqlite_migration_checks(hass)
             await connection_lifecycle_checks(hass)
             await module_context_registration_checks(hass)
@@ -1433,7 +1584,7 @@ async def main() -> None:
                     assert system["database"]["backend"] == "sqlite" and system["database"]["project_persisted"] is True
                     assert {module["id"] for module in system["modules"]} == {"core", "storage", "project"}
                     assert {module["id"]: module["version"] for module in system["modules"]} == {
-                        "core": "0.1.6", "storage": "0.1.0", "project": "0.1.3"}
+                        "core": "0.1.6", "storage": "0.1.0", "project": "0.1.4"}
                     assert all(module["status"] == "ready" for module in system["modules"])
                     assert DATA_BASE_RUNTIME in hass.data
                     empty = await hass.services.async_call(DOMAIN, "project_status", {}, blocking=True, return_response=True)

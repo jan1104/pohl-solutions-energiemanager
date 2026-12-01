@@ -65,7 +65,17 @@ Reine Eingabeprüfung findet vor der Worker-Warteschlange statt. Projektbäume w
 
 Ein Taskabbruch wartet auf bereits angenommene Worker-Arbeit bis zu deren Abschluss oder Fehler, auch bei erneutem Abbruch. **`CancelledError` beweist daher nicht, dass nichts gespeichert wurde.** Ein Commit kann bereits erfolgreich sein. Den Stand ausdrücklich nachlesen oder dieselbe unveränderte Operation mit stabiler Datensatzkennung idempotent wiederholen; keine neue Kennung erfinden, nur weil die Rückgabe abgebrochen wurde. Ein später Workerfehler wird vollständig abgewartet, aber bei bereits angefordertem Abbruch bleibt die Rückgabe `CancelledError`.
 
-Dieser Zugang ist noch nicht automatisch Bestandteil von `ModuleContext` oder der HA-Laufzeit. Er bestätigt keine aktive Projekt-/Revisionsgültigkeit und besitzt keinen Geräte- oder Hintergrundsammler. Lebensdauer-, Stop- und aktuelle Revisionsprüfung gehören zur folgenden ausdrücklichen Runtime-Anbindung. Die feste Scope ist eine Schnittstellengrenze für vertrauenswürdigen Pythoncode, keine Sicherheitsgrenze innerhalb desselben Prozesses.
+Dieser Zugang ist nicht automatisch Bestandteil von `ModuleContext` oder `BaseRuntime`. Er bestätigt keine aktive Projekt-/Revisionsgültigkeit und besitzt keinen Geräte- oder Hintergrundsammler. Lebensdauer-, Stop- und aktuelle Revisionsprüfung gehören zur folgenden Runtime-Anbindung. Die feste Scope ist eine Schnittstellengrenze für vertrauenswürdigen Pythoncode, keine Sicherheitsgrenze innerhalb desselben Prozesses.
+
+## Ausdrücklich vom HA-Projektbesitzer vorbereiten
+
+Projektverwaltung 0.1.4 bietet intern `ProjectStore.async_history_context(expected_revision=...)`. Der Aufruf verlangt ein geladenes gespeichertes Projekt und dessen aktuelle lokale Inhaltsrevision. Ohne Projekt oder bei abweichender Revision wird vor der Historienvorbereitung abgebrochen. Der Projektlock bleibt gehalten, bis bereits angenommene Arbeit vollständig abgeschlossen ist, auch bei Taskabbruch.
+
+Der HA-Executor verwendet genau den vorhandenen gemeinsamen SQLite-Besitzer: Zuerst wird die optionale Historienkomponente ausdrücklich installiert/geprüft, dann der private übernommene Projektstand archiviert und seine Inhaltsrevision verglichen. Anschließend wird ein `AsyncPowerHistory` mit fester Projekt-ID und HA-Executor zurückgegeben. Es entsteht keine zweite Datenbankdatei; die aktuelle Projektkonfiguration und ihre Revision werden nicht geändert.
+
+Schema-Installation und Archivierung sind zwei getrennte Transaktionen. Bei einem Fehler kann deshalb die Komponente bereits installiert sein; ein erneuter ausdrücklicher Aufruf prüft diesen Stand und kann die Vorbereitung fortsetzen. Bei Abbruch kann die gesamte Vorbereitung bereits erfolgreich abgeschlossen sein, obwohl der Aufrufer keinen Kontext erhält. Es gibt keinen Rückbau bestätigter Teilschritte.
+
+Laden, Import, Status und normale Integrationseinrichtung rufen diese Methode nicht auf. Es gibt dafür noch keine Bedienfunktion, WebSocket-/Serviceschnittstelle oder laufende Erfassung. Die lokale SHA-Prüfung bei Vorbereitung ist kein Nachweis unveränderter externer Datenbankinhalte oder der späteren Aktualität eines Kontextes. Ein bereits ausgegebener Kontext bleibt eine historische Projektbindung, auch wenn ein anderes Projekt aktiv wird. Die zusätzliche `BaseRuntime`-Bindung mit Stop- und Revisionsschutz bleibt offen.
 
 ## Atomare Installation und Wiederholung
 
@@ -77,4 +87,4 @@ Konkurrierende Installationen werden über die gemeinsame SQLite-Schreibtransakt
 
 ## Noch offen
 
-Nächster Schritt ist die ausdrückliche Runtime-/HA-Anbindung mit Projekt-, Revisions- und Lebensdauerschutz. Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme bleiben offen. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrücklichen Kernfunktionen aufrufen.
+Nächster Schritt ist die ausdrückliche `BaseRuntime`-Anbindung mit Projekt-, Revisions- und Lebensdauerschutz für Historienoperationen. Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme bleiben offen. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrücklichen Kernfunktionen aufrufen.

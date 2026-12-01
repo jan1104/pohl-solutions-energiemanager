@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Projektverwaltung 0.1.4 kann den Historienzugang ausdrücklich für den geladenen Projektstand über denselben SQLite-Besitzer vorbereiten. Lokale Inhaltsrevision vor Vorbereitung prüfen und angenommene Arbeit unter dem Projektlock abwarten. Keine automatische Installation beim Laden/Import/Status und noch kein Runtime-Stop- oder späterer Aktualitätsnachweis.
+
 - Asynchronen Historienzugang mit unveränderlicher Projektbindung ergänzt. Eingaben vor der Warteschlange prüfen/kopieren, SQLite-Arbeit über einen übergebenen Executor ausführen und bei Abbruch bereits angenommene Arbeit vollständig abwarten. Noch keine automatische Modul-/HA-Anbindung oder Erfassung.
 
 - Leistungshistorien seitenweise nach Erfassungszeit lesen: expliziter Projekt-/Netz-/Kanalbezug, UTC-Bereich bis 31 Tage und höchstens 256 unveränderliche Punkte. Eine Seite prüft Punkte und Archivzuordnung im gemeinsamen Lesestand; beschädigte Daten liefern keinen Teilbericht. Keine Lückenfüllung oder automatische Erfassung.
