@@ -68,6 +68,33 @@ def _sample_row(sample):
             sample.power_kw, json.dumps(sample.issues, ensure_ascii=False, separators=(',', ':')))
 
 
+def _prepare_history_append(project_id, project_revision, records):
+    _archive_key(project_id, project_revision)
+    samples = prepare_power_history_batch(records)
+    if any(s.project_id != project_id or s.project_revision != project_revision for s in samples):
+        raise ValueError('History batch must match its explicit project and revision')
+    return samples
+
+
+def _prepare_history_query(project_id, grid_id, channel_id, *, start, end, limit, after):
+    for value in (project_id, grid_id, channel_id):
+        _identity(value)
+    start, end = _utc(start), _utc(end)
+    if not timedelta(0) < end - start <= timedelta(days=31):
+        raise ValueError('History range must be positive and at most 31 elapsed days')
+    if type(limit) is not int or not 1 <= limit <= 256:
+        raise ValueError('History page limit must be between 1 and 256')
+    if after is not None:
+        if not isinstance(after, tuple) or len(after) != 2:
+            raise ValueError('History cursor requires a recording time and record ID')
+        cursor_time = _utc(after[0])
+        _identity(after[1])
+        if not start <= cursor_time < end:
+            raise ValueError('History cursor must be inside the requested range')
+        after = (cursor_time, after[1])
+    return start, end, after
+
+
 def _read_sample(row):
     try:
         issues = row[11]
@@ -197,10 +224,7 @@ class PowerHistoryStorage:
         batch, never update old data. Mapping is checked against one archived
         revision; source identity and delivered quality remain caller assertions.
         """
-        _archive_key(project_id, project_revision)
-        samples = prepare_power_history_batch(records)
-        if any(s.project_id != project_id or s.project_revision != project_revision for s in samples):
-            raise ValueError('History batch must match its explicit project and revision')
+        samples = _prepare_history_append(project_id, project_revision, records)
         rows = tuple(_sample_row(sample) for sample in samples)
         inserted = 0
         with self._storage._transaction() as connection:
@@ -232,24 +256,13 @@ class PowerHistoryStorage:
         (recorded_at,record_id). Pages are independent snapshots; concurrent
         earlier inserts require a new scan, not an assumed frozen total history.
         """
-        for value in (project_id, grid_id, channel_id):
-            _identity(value)
-        start, end = _utc(start), _utc(end)
-        if not timedelta(0) < end - start <= timedelta(days=31):
-            raise ValueError('History range must be positive and at most 31 elapsed days')
-        if type(limit) is not int or not 1 <= limit <= 256:
-            raise ValueError('History page limit must be between 1 and 256')
+        start, end, after = _prepare_history_query(
+            project_id, grid_id, channel_id, start=start, end=end, limit=limit, after=after)
         parameters = [project_id, grid_id, channel_id, start.isoformat(timespec='microseconds'),
                       end.isoformat(timespec='microseconds')]
         cursor_sql = ''
         if after is not None:
-            if not isinstance(after, tuple) or len(after) != 2:
-                raise ValueError('History cursor requires a recording time and record ID')
-            cursor_time = _utc(after[0])
-            _identity(after[1])
-            if not start <= cursor_time < end:
-                raise ValueError('History cursor must be inside the requested range')
-            stamp = cursor_time.isoformat(timespec='microseconds')
+            stamp = after[0].isoformat(timespec='microseconds')
             cursor_sql = ' AND (recorded_at>? OR (recorded_at=? AND record_id>?))'
             parameters.extend((stamp, stamp, after[1]))
         with self._storage._connection() as connection:

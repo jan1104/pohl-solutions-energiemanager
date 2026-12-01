@@ -55,6 +55,18 @@ Jede zurückzugebende Zeile wird erneut durch den Datensatzvertrag geprüft und 
 
 Es gibt keine Lückenfüllung, Mittelwertbildung oder Annahme durchgehender Messabdeckung. Nicht gespeicherte Intervalle bleiben fehlend; Punkte werden nicht still in 15-Minuten-Prognosen umgewandelt. Der lesende Aufruf installiert oder archiviert nichts und ändert keine Daten.
 
+## Asynchroner Zugang mit fester Projektbindung
+
+`core/history_context.py` stellt `AsyncPowerHistory(project_id, handle, executor)` für vertrauenswürdigen Kerncode bereit. Der Konstruktor erhält den bereits vorhandenen `PowerHistoryStorage`-Besitzer und einen ausdrücklich injizierten asynchronen Executor. Er prüft nur Parameter und öffnet keine Datei. Die Projekt-ID bleibt unveränderlich; ein späterer Wechsel des aktiven Projekts leitet diesen Zugang nicht um.
+
+Die Methoden sind `async_archive_project(project)`, `async_get_project(revision)`, `async_append_samples(revision, records)` und `async_read_samples(grid_id, channel_id, ...)`. Es gibt keinen anderen Projektparameter, allgemeines SQL oder eine Installations-/Migrationsmethode. Ein fremdes Projekt beim Archivieren beziehungsweise eine fremde Projekt-/Revisionsbindung in einer Batch wird vor Worker-Arbeit abgewiesen. Schema und Archiv werden weiterhin ausschließlich durch die vorhandenen ausdrücklichen Kernfunktionen geprüft, nicht automatisch angelegt.
+
+Reine Eingabeprüfung findet vor der Worker-Warteschlange statt. Projektbäume werden validiert und kopiert, Batchlisten eingefroren und Anfragezeiten samt Cursor nach UTC normalisiert. Nachträgliche Änderungen des Aufrufers verändern die angenommene Operation nicht. SQLite-Arbeit läuft über den Executor außerhalb der Eventloop. Die begrenzte reine Vorprüfung ist keine harte CPU-Isolation und kein Raspberry-Pi-Leistungsnachweis.
+
+Ein Taskabbruch wartet auf bereits angenommene Worker-Arbeit bis zu deren Abschluss oder Fehler, auch bei erneutem Abbruch. **`CancelledError` beweist daher nicht, dass nichts gespeichert wurde.** Ein Commit kann bereits erfolgreich sein. Den Stand ausdrücklich nachlesen oder dieselbe unveränderte Operation mit stabiler Datensatzkennung idempotent wiederholen; keine neue Kennung erfinden, nur weil die Rückgabe abgebrochen wurde. Ein später Workerfehler wird vollständig abgewartet, aber bei bereits angefordertem Abbruch bleibt die Rückgabe `CancelledError`.
+
+Dieser Zugang ist noch nicht automatisch Bestandteil von `ModuleContext` oder der HA-Laufzeit. Er bestätigt keine aktive Projekt-/Revisionsgültigkeit und besitzt keinen Geräte- oder Hintergrundsammler. Lebensdauer-, Stop- und aktuelle Revisionsprüfung gehören zur folgenden ausdrücklichen Runtime-Anbindung. Die feste Scope ist eine Schnittstellengrenze für vertrauenswürdigen Pythoncode, keine Sicherheitsgrenze innerhalb desselben Prozesses.
+
 ## Atomare Installation und Wiederholung
 
 Der vorhandene Speicherbesitzer beginnt `BEGIN IMMEDIATE` und prüft die globale Datenbankkennung/-version, bevor Historienobjekte untersucht werden. Tabellen, Index, Versionszeile und abschließende Prüfung liegen in derselben Transaktion. Es wird kein `executescript` mit implizitem Commit verwendet. Bei einem Fehler werden alle neuen Objekte und Metadaten zurückgerollt; bestehende Konfigurationsdokumente bleiben erhalten.
@@ -65,4 +77,4 @@ Konkurrierende Installationen werden über die gemeinsame SQLite-Schreibtransakt
 
 ## Noch offen
 
-Nächster Schritt ist der asynchrone projektgebundene Zugang für vertrauenswürdige Module beziehungsweise die HA-Laufzeit. Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme bleiben offen. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrücklichen Kernfunktionen aufrufen.
+Nächster Schritt ist die ausdrückliche Runtime-/HA-Anbindung mit Projekt-, Revisions- und Lebensdauerschutz. Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme bleiben offen. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrücklichen Kernfunktionen aufrufen.
