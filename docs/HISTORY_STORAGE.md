@@ -118,6 +118,14 @@ Bei Wiederholung müssen die gespeicherten SQL-Definitionen und die Versionszeil
 
 Konkurrierende Installationen werden über die gemeinsame SQLite-Schreibtransaktion serialisiert. Die vorhandene ausdrückliche Datenbanksicherung nimmt auch diese Tabellen und ihre Inhalte mit. Dies ist kein Nachweis für Hardware-Stromausfälle oder den Restore-Ablauf einer tatsächlichen Anlage.
 
+## Ausdrückliche begrenzte Aufbewahrungswartung
+
+Die synchrone Kernmethode `prune_samples(project_id, grid_id, channel_id, before=..., limit=256)` entfernt höchstens 256 Punkte eines ausdrücklich benannten Projekt-/Netz-/Kanals. Der Pflichtstichtag muss zeitzonenbewusst sein und wird nach UTC normalisiert. Maßgeblich ist die Aufzeichnungszeit `recorded_at`, strikt vor dem Stichtag; gleiche oder spätere Zeitpunkte bleiben erhalten. Die ältesten Punkte werden zuerst ausgewählt, bei gleicher Zeit nach Datensatzkennung. Die Rückgabe zählt tatsächlich gelöschte Zeilen; weitere Chargen erfordern weitere ausdrückliche Aufrufe.
+
+Komponentenprüfung, Auswahl, kanonische Punktprüfung, Archiv-/Zuordnungsprüfung und Löschung liegen in einer gemeinsamen Schreibtransaktion. Erst nachdem alle ausgewählten Kandidaten geprüft wurden, beginnt die Löschung. Auch ein späterer Fehler rollt die gesamte Charge zurück. Ein kanonischer Punkt ohne Leistungswert mit dokumentierten Qualitätsproblemen darf ebenfalls verfallen. Beschädigte Kandidaten werden dagegen nicht still entfernt. Dies prüft die ausgewählte Charge, nicht die Integrität der gesamten Datenbank.
+
+Projektarchive und Konfigurationsdokumente bleiben vollständig erhalten, auch wenn kein Punkt mehr auf ein Archiv verweist. Es gibt keine automatische Archivbereinigung, kein `VACUUM` und keine Zusicherung freigegebenen Dateispeicherplatzes. Die Methode installiert kein Schema. Sie ist weder im asynchronen Zugang noch in Runtime oder Fachmodulport freigegeben. Keine Uhr, Standardaufbewahrungsdauer, Zeitsteuerung oder produktive Löschung wird dadurch aktiviert. Die Abnahme verwendet ausschließlich synthetische temporäre SQLite-Dateien.
+
 ## Noch offen
 
-Nächste Schritte sind Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme. Es gibt noch keinen im Produkt laufenden Messsammler; Fachmodule erhalten nur den ausdrücklich zugeteilten lesenden Port. Schreiboperationen bleiben beim vorhandenen vertrauenswürdigen Kern-/Runtime-Code.
+Nächste Schritte sind Aufbewahrungspolitik und deren ausdrückliche Laufzeitanbindung, Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme. Es gibt noch keinen im Produkt laufenden Messsammler; Fachmodule erhalten nur den ausdrücklich zugeteilten lesenden Port. Schreiboperationen bleiben beim vorhandenen vertrauenswürdigen Kern-/Runtime-Code.

@@ -126,6 +126,24 @@ def _check_mapping(sample, mappings):
         raise ValueError('Valid history samples require a configured source')
 
 
+def _check_archived_samples(connection, project_id, samples):
+    by_revision = {}
+    for sample in samples:
+        by_revision.setdefault(sample.project_revision, []).append(sample)
+    for revision, group in by_revision.items():
+        archived = connection.execute(
+            'SELECT body FROM power_history_revisions WHERE project_id=? AND project_revision=?',
+            (project_id, revision)).fetchone()
+        if archived is None:
+            raise ValueError('History sample references a missing archived configuration')
+        project = _archived_project(archived[0], project_id, revision)
+        mappings = _mapping_index(project)
+        for sample in group:
+            _check_mapping(sample, mappings)
+        # Do not retain complete project trees across revisions.
+        del project, mappings, archived
+
+
 class PowerHistoryStorage:
     """Own one explicitly installed component of an existing shared database.
 
@@ -274,19 +292,33 @@ class PowerHistoryStorage:
                 'WHERE project_id=? AND grid_id=? AND channel_id=? AND recorded_at>=? AND recorded_at<?'
                 + cursor_sql + ' ORDER BY recorded_at,record_id LIMIT ?', (*parameters, limit)).fetchall()
             samples = tuple(_read_sample(row) for row in rows)
-            by_revision = {}
-            for sample in samples:
-                by_revision.setdefault(sample.project_revision, []).append(sample)
-            for revision, group in by_revision.items():
-                archived = connection.execute(
-                    'SELECT body FROM power_history_revisions WHERE project_id=? AND project_revision=?',
-                    (project_id, revision)).fetchone()
-                if archived is None:
-                    raise ValueError('History sample references a missing archived configuration')
-                # Only one full project/mapping is retained at a time.
-                project = _archived_project(archived[0], project_id, revision)
-                mappings = _mapping_index(project)
-                for sample in group:
-                    _check_mapping(sample, mappings)
-                del project, mappings, archived
+            _check_archived_samples(connection, project_id, samples)
         return samples
+
+    def prune_samples(self, project_id, grid_id, channel_id, *, before, limit=256) -> int:
+        """Explicitly remove a bounded oldest batch before a recording cutoff.
+
+        No clock, default retention period, timer, archive cleanup or VACUUM is
+        inferred. Only canonical points with verified archive mappings qualify;
+        any error aborts the whole transaction. This API is not a module port.
+        """
+        for value in (project_id, grid_id, channel_id):
+            _identity(value)
+        before = _utc(before)
+        if type(limit) is not int or not 1 <= limit <= 256:
+            raise ValueError('History prune limit must be between 1 and 256')
+        with self._storage._transaction() as connection:
+            self._check_schema(connection)
+            rows = connection.execute(
+                f'SELECT {_SAMPLE_COLUMNS} FROM power_history_samples '
+                'WHERE project_id=? AND grid_id=? AND channel_id=? AND recorded_at<? '
+                'ORDER BY recorded_at,record_id LIMIT ?',
+                (project_id, grid_id, channel_id, before.isoformat(timespec='microseconds'), limit)).fetchall()
+            samples = tuple(_read_sample(row) for row in rows)
+            _check_archived_samples(connection, project_id, samples)
+            removed = 0
+            for sample in samples:
+                removed += connection.execute(
+                    'DELETE FROM power_history_samples WHERE project_id=? AND record_id=?',
+                    (project_id, sample.record_id)).rowcount
+        return removed

@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Historienpunkte über eine ausdrückliche synchrone Kernmethode begrenzt entfernen: benannter Projekt-/Netz-/Kanalbezug, Pflichtstichtag nach Aufzeichnungszeit und höchstens 256 geprüfte Punkte je Transaktion. Fehler rollen die ganze Charge zurück; Archive und Konfiguration bleiben erhalten. Keine automatische Aufbewahrung, Runtime-/Modulfreigabe oder produktive Löschung.
+
 - Grundmodul 0.1.8 teilt Fachmodulen Historie ausdrücklich nur lesend zu. Standard bleibt ohne Historienzugang; Opt-in verlangt vorbereiteten Projektstand und deklarierte Abhängigkeiten. Behaltene Reader prüfen Projekt, Modulzustand und Generation; fehlende erneute Vorbereitung bleibt vorübergehende Nichtverfügbarkeit. Keine automatische Erfassung oder Schreibfreigabe.
 
 - Grundmodul 0.1.7 bindet ausdrückliche Historienoperationen an Projekt, lokale Revision und Runtime-Lebensdauer. Stop wartet angenommene Arbeit ab und sperrt wartende neue Aufrufe; veraltete Ergebnisse werden verworfen. Bereits bestätigte Altprojekt-Schreibvorgänge bleiben erhalten. Keine automatische Vorbereitung oder Erfassung.
