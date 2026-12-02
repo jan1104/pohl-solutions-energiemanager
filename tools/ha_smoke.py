@@ -436,6 +436,165 @@ async def runtime_history_lifecycle_checks(hass):
                     await asyncio.gather(*jobs, return_exceptions=True)
 
 
+async def module_history_optin_checks(hass):
+    """Explicit module history access is a guarded read-only port, never a collector."""
+    from threading import Event
+
+    from custom_components.pohl_solutions_energiemanager.base_runtime import BaseRuntime
+    from custom_components.pohl_solutions_energiemanager.const import DOMAIN
+    from custom_components.pohl_solutions_energiemanager.core.history import PowerHistorySample
+    from custom_components.pohl_solutions_energiemanager.core.history_storage import PowerHistoryStorage
+    from custom_components.pohl_solutions_energiemanager.core.modules import (
+        ModuleDependency, ModuleManifest, ModuleUnavailable, ModuleVersion)
+    from custom_components.pohl_solutions_energiemanager.core.project_v2 import migrate_project_v1_to_v2
+    from custom_components.pohl_solutions_energiemanager.project_store import ProjectStore
+
+    def manifest(key, core="0.1.8"):
+        dependencies = [ModuleDependency("storage", ModuleVersion(0, 1, 0), ModuleVersion(0, 2, 0))]
+        if core is not None:
+            dependencies.append(ModuleDependency("core", ModuleVersion.parse(core), ModuleVersion(0, 2, 0)))
+        return ModuleManifest(key, "Synthetic history consumer", ModuleVersion(1, 0, 0), 1,
+                              tuple(dependencies))
+
+    async def expect(error, operation):
+        try:
+            await operation
+        except error:
+            return
+        raise AssertionError(f"Expected {error.__name__}")
+
+    with tempfile.TemporaryDirectory() as isolated:
+        root = Path(isolated)
+        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))):
+            store = ProjectStore(hass)
+            await store.async_load()
+            await store.async_ensure_project("Synthetic module history", "module-history")
+            project = migrate_project_v1_to_v2(json.loads(
+                (ROOT / "examples/simple-project.json").read_text(encoding="utf-8")))
+            await store.async_import(json.dumps(project), expected_revision=store.revision)
+            runtime = BaseRuntime(store)
+            await runtime.async_start()
+            jobs, calls = [], []
+            now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            query = {"start": now, "end": now + timedelta(seconds=1)}
+            revision = store.revision
+
+            async def consumer(context, request):
+                calls.append(request)
+                return (await context.history.async_read_samples("grid_main", "power_grid", **query),
+                        await context.history.async_get_project(revision))
+
+            try:
+                default = await runtime.async_register_module(manifest("default_no_history"), consumer, schema_version=1)
+                assert default.history is None
+                with patch.object(store, "async_module_context", new=AsyncMock(
+                        side_effect=AssertionError("Rejected opt-in opened a module namespace"))):
+                    for invalid in (None, 0, 1, "true"):
+                        await expect(ValueError, runtime.async_register_module(
+                            manifest("invalid_optin"), consumer, schema_version=1, history_access=invalid))
+                    await expect(ValueError, runtime.async_register_module(
+                        manifest("unprepared_history"), consumer, schema_version=1, history_access=True))
+                    for dependency in (None, "0.1.7"):
+                        await expect(ValueError, runtime.async_register_module(
+                            manifest("bad_history_dependency", dependency), consumer,
+                            schema_version=1, history_access=True))
+
+                def no_history_schema():
+                    with sqlite3.connect(root / ".storage" / f"{DOMAIN}.sqlite3") as connection:
+                        return connection.execute(
+                            "SELECT name FROM sqlite_master WHERE name LIKE 'power_history_%'").fetchall() == []
+
+                assert await hass.async_add_executor_job(no_history_schema)
+                await runtime.async_prepare_history(expected_revision=revision)
+                with patch.object(store, "async_module_context", new=AsyncMock(
+                        side_effect=AssertionError("Invalid core dependency opened a module namespace"))):
+                    for dependency in (None, "0.1.7"):
+                        await expect(ValueError, runtime.async_register_module(
+                            manifest("prepared_bad_dependency", dependency), consumer,
+                            schema_version=1, history_access=True))
+                sample = PowerHistorySample(
+                    "module_quality_point", project["id"], "grid_main", "grid_primary", "power_grid",
+                    "synthetic_unconfigured_source", revision, now, None, None, None,
+                    ("source_unconfigured",))
+                await runtime.async_append_history([sample], expected_revision=revision)
+                with patch.object(PowerHistoryStorage, "read_samples", side_effect=AssertionError("Implicit history read")), patch.object(
+                        PowerHistoryStorage, "get_project", side_effect=AssertionError("Implicit archive read")):
+                    context = await runtime.async_register_module(
+                        manifest("history_consumer"), consumer, schema_version=1, history_access=True)
+                    await runtime.async_system_status()
+                    assert calls == []
+                reader = context.history
+                assert reader.project_id == context.project_id == project["id"]
+                for forbidden in ("async_append_samples", "async_archive_project", "initialize", "async_initialize",
+                                  "async_put", "storage", "_handle"):
+                    assert not hasattr(reader, forbidden)
+                assert await runtime.registry.async_call("history_consumer", "explicit_read") == ((sample,), project)
+                assert calls == ["explicit_read"]
+                archived_project = json.loads(json.dumps(project))
+                project["name"] = "Synthetic same-project edit requires preparation"
+                await store.async_import(json.dumps(project), expected_revision=store.revision)
+                with patch.object(PowerHistoryStorage, "read_samples", side_effect=AssertionError("Unprepared port accessed DB")):
+                    await expect(ModuleUnavailable, runtime.registry.async_call("history_consumer", "unprepared_read"))
+                assert runtime.registry.states()["history_consumer"].status == "ready"
+                await runtime.async_prepare_history(expected_revision=store.revision)
+                assert await runtime.registry.async_call("history_consumer", "prepared_again") == ((sample,), archived_project)
+                assert runtime.registry.states()["history_consumer"].status == "ready"
+                runtime.registry.set_enabled("history_consumer", False)
+                with patch.object(PowerHistoryStorage, "read_samples", side_effect=AssertionError("Disabled port accessed DB")):
+                    await expect(ModuleUnavailable, reader.async_read_samples("grid_main", "power_grid", **query))
+
+                gated = await runtime.async_register_module(
+                    manifest("gated_history_consumer"), consumer, schema_version=1, history_access=True)
+                entered, release = Event(), Event()
+                original_read = PowerHistoryStorage.read_samples
+
+                def gated_read(handle, *args, **kwargs):
+                    result = original_read(handle, *args, **kwargs)
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("Module history read fixture was not released")
+                    return result
+
+                generation = await runtime.async_register_module(
+                    manifest("generation_history_consumer"), consumer, schema_version=1, history_access=True)
+                with patch.object(PowerHistoryStorage, "read_samples", gated_read):
+                    pending = asyncio.create_task(generation.history.async_read_samples("grid_main", "power_grid", **query))
+                    jobs.append(pending)
+                    try:
+                        assert await hass.async_add_executor_job(entered.wait, 5)
+                        runtime.registry.set_enabled("generation_history_consumer", False)
+                        runtime.registry.set_enabled("generation_history_consumer", True)
+                    finally:
+                        release.set()
+                    await expect(ModuleUnavailable, pending)
+                assert await generation.history.async_read_samples("grid_main", "power_grid", **query) == (sample,)
+                entered, release = Event(), Event()
+                with patch.object(PowerHistoryStorage, "read_samples", gated_read):
+                    pending = asyncio.create_task(gated.history.async_read_samples("grid_main", "power_grid", **query))
+                    jobs.append(pending)
+                    try:
+                        assert await hass.async_add_executor_job(entered.wait, 5)
+                        project["id"] = "module-history-new-project"
+                        await store.async_import(json.dumps(project), expected_revision=store.revision)
+                    finally:
+                        release.set()
+                    await expect(ModuleUnavailable, pending)
+                with patch.object(PowerHistoryStorage, "get_project", side_effect=AssertionError("Old port redirected")):
+                    await expect(ModuleUnavailable, gated.history.async_get_project(revision))
+                await runtime.async_prepare_history(expected_revision=store.revision)
+                fresh = await runtime.async_register_module(
+                    manifest("new_project_history"), consumer, schema_version=1, history_access=True)
+                assert fresh.history.project_id == project["id"]
+                await runtime.async_stop()
+                with patch.object(PowerHistoryStorage, "get_project", side_effect=AssertionError("Stopped port accessed DB")):
+                    await expect(ModuleUnavailable, fresh.history.async_get_project(store.revision))
+            finally:
+                try:
+                    await runtime.async_stop()
+                finally:
+                    await asyncio.gather(*jobs, return_exceptions=True)
+
+
 async def sqlite_migration_checks(hass):
     """Use real HA executor and real SQLite, isolated from the integration project."""
     from threading import Event
@@ -1541,6 +1700,7 @@ async def main() -> None:
             await revision_cache_checks(hass)
             await project_history_context_checks(hass)
             await runtime_history_lifecycle_checks(hass)
+            await module_history_optin_checks(hass)
             await sqlite_migration_checks(hass)
             await connection_lifecycle_checks(hass)
             await module_context_registration_checks(hass)
@@ -1746,7 +1906,7 @@ async def main() -> None:
                     assert system["database"]["backend"] == "sqlite" and system["database"]["project_persisted"] is True
                     assert {module["id"] for module in system["modules"]} == {"core", "storage", "project"}
                     assert {module["id"]: module["version"] for module in system["modules"]} == {
-                        "core": "0.1.7", "storage": "0.1.0", "project": "0.1.4"}
+                        "core": "0.1.8", "storage": "0.1.0", "project": "0.1.4"}
                     assert all(module["status"] == "ready" for module in system["modules"])
                     assert DATA_BASE_RUNTIME in hass.data
                     empty = await hass.services.async_call(DOMAIN, "project_status", {}, blocking=True, return_response=True)

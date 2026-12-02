@@ -1,6 +1,7 @@
 """Actual in-process base modules backed by the active SQLite project store."""
 
 import asyncio
+from dataclasses import replace
 import json
 from typing import Any
 
@@ -8,6 +9,7 @@ from .adapters.connections import ReadOnlyConnectionManager
 from .adapters.modbus_measurement import read_modbus_power_measurement
 from .const import NAME, VERSION
 from .core.history_storage import _archive_key, _prepare_history_append, _prepare_history_query
+from .core.history_reader import ModuleHistoryReader
 from .core.modules import (
     ModuleDependency,
     ModuleExecutionError,
@@ -19,7 +21,7 @@ from .core.modules import (
 from .project_store import ProjectConflictError, ProjectStore
 
 DATA_BASE_RUNTIME = "pohl_solutions_energiemanager_base_runtime"
-CORE_MODULE_VERSION = "0.1.7"
+CORE_MODULE_VERSION = "0.1.8"
 STORAGE_MODULE_VERSION = "0.1.0"
 PROJECT_MODULE_VERSION = "0.1.4"
 
@@ -176,12 +178,14 @@ class BaseRuntime:
             return result
 
     async def async_register_module(self, manifest, handler, *, schema_version,
-                                    compatible_versions=()):
+                                    compatible_versions=(), history_access=False):
         """Explicit trusted-code registration with the shared configuration scope.
 
         Registration never invokes the handler. The handler receives (context,
         request); no module is downloaded, discovered or started automatically.
         """
+        if type(history_access) is not bool:
+            raise ValueError('History access must be an explicit boolean')
         async with self._module_lock:
             if not self._loaded:
                 raise RuntimeError("Base runtime is not loaded")
@@ -193,18 +197,61 @@ class BaseRuntime:
             if dependency is None or not dependency.minimum <= version < dependency.maximum_exclusive:
                 raise ValueError("A compatible explicit storage dependency is required")
             project_id, revision = self._store.project_id, self._store.revision
+            if history_access:
+                core = next((d for d in manifest.dependencies if d.module_id == 'core'), None)
+                current = ModuleVersion.parse(CORE_MODULE_VERSION)
+                if (core is None or core.minimum < ModuleVersion(0, 1, 8)
+                        or not core.minimum <= current < core.maximum_exclusive):
+                    raise ValueError('History access requires an explicit compatible core dependency from 0.1.8')
+                self._history_for(revision)
             context = await self._store.async_module_context(
                 manifest, schema_version=schema_version,
                 compatible_versions=compatible_versions)
             if (not self._loaded or self._store.project_id != project_id
                     or self._store.revision != revision):
                 raise ModuleUnavailable("Project changed while preparing module context")
+            if history_access:
+                self._history_for(revision)
 
             def check_scope(expected_revision=None):
                 if (not self._loaded or self._store.project_id != project_id
                         or (expected_revision is not None and self._store.revision != expected_revision)):
                     self.registry.set_enabled(manifest.module_id, False)
                     raise ModuleUnavailable("Module context or result is no longer current")
+
+            if history_access:
+                async def history_call(operation, *args, **kwargs):
+                    check_scope()
+                    entry = self.registry._entry(manifest.module_id)
+                    if entry.state.status != 'ready':
+                        raise ModuleUnavailable('Module history access is unavailable')
+                    generation, call_revision = entry.generation, self._store.revision
+                    try:
+                        self._history_for(call_revision)
+                    except ValueError:
+                        # Same-project edits require explicit re-preparation,
+                        # not a permanent failure of a healthy consumer module.
+                        raise ModuleUnavailable('Module history requires preparation') from None
+                    try:
+                        result = await operation(*args, expected_revision=call_revision, **kwargs)
+                    except Exception:
+                        check_scope(call_revision)
+                        if entry.generation != generation or entry.state.status != 'ready':
+                            raise ModuleUnavailable('Module history access changed') from None
+                        raise
+                    check_scope(call_revision)
+                    if entry.generation != generation or entry.state.status != 'ready':
+                        raise ModuleUnavailable('Module history access changed')
+                    return result
+
+                async def read_history(*args, **kwargs):
+                    return await history_call(self.async_read_history, *args, **kwargs)
+
+                async def get_history_project(project_revision):
+                    return await history_call(self.async_get_history_project, project_revision)
+
+                context = replace(context, history=ModuleHistoryReader(
+                    project_id, read_history, get_history_project))
 
             async def contextual(request):
                 check_scope()

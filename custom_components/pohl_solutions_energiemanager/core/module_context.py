@@ -10,6 +10,7 @@ from functools import partial
 import json
 
 from .modules import ModuleManifest
+from .history_reader import ModuleHistoryReader
 from .storage import ModuleStorage, SQLiteStorage, _identifier, _prepare_changes, _prepare_read_keys, _validate_key_page
 
 
@@ -80,6 +81,7 @@ class ModuleContext:
 
     manifest: ModuleManifest
     storage: AsyncModuleStorage
+    history: ModuleHistoryReader | None = None
 
     @property
     def project_id(self):

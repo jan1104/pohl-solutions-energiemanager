@@ -79,7 +79,7 @@ Laden, Import, Status und normale Integrationseinrichtung rufen diese Methode ni
 
 ## Runtime-Bindung und Stop
 
-Grundmodul 0.1.7 bietet vier ausdrückliche interne Methoden:
+Seit Grundmodul 0.1.7 gibt es vier ausdrückliche interne Methoden:
 
 | Methode | Verhalten |
 | --- | --- |
@@ -96,6 +96,20 @@ Historienoperationen und Vorbereitung laufen über einen gemeinsamen Runtime-Loc
 
 Runtime-Start, Status, Import und normale Einrichtung bereiten keine Historie vor. Die direkte Kern-/Projektbesitzer-API bleibt für vertrauenswürdigen Code verfügbar und ist keine Sicherheitsgrenze innerhalb desselben Pythonprozesses. Diese Runtime-Schnittstelle fügt noch keinen Messsammler, Gerätezugriff oder automatischen Fachmodulzugang hinzu.
 
+## Historie einem Fachmodul nur lesend zuteilen
+
+Grundmodul 0.1.8 unterstützt `async_register_module(..., history_access=True)`. Standard ist ausdrücklich `False`: Bisherige und gewöhnlich registrierte Module erhalten `ModuleContext.history == None`. Die Erweiterung ist optional und ändert die bestehende Konfigurationsschnittstelle nicht.
+
+Ein Opt-in verlangt einen echten Boolean, einen bereits ausdrücklich vorbereiteten Historienzugang des aktuellen Projekts und eine deklarierte kompatible Grundmodulabhängigkeit mit Mindestversion mindestens 0.1.8. Die vorhandene kompatible Speicherabhängigkeit bleibt ebenfalls erforderlich. Diese Voraussetzungen werden vor dem Anlegen/Öffnen des Modulnamensraums geprüft; nach dessen Await werden Projektstand und Vorbereitung erneut geprüft. Die Registrierung installiert kein Historien-Schema und führt keine Historienabfrage oder Modulberechnung aus. Auch Status ruft den Reader oder Handler nicht auf.
+
+Ein freigegebener Kontext erhält einen unveränderlichen `ModuleHistoryReader` mit fester Projekt-ID. Seine einzigen Datenmethoden sind `async_read_samples(grid_id, channel_id, ...)` und `async_get_project(project_revision)`. Es gibt keinen Projektwechselparameter, SQL-Zugang, Initialisierung, Archivierungs- oder Schreibmethode. Die Begrenzungen und Qualitätshinweise der normalen Historienabfrage gelten unverändert.
+
+Die Callback-Verbindung läuft durch die vorhandenen Runtime-Methoden. Vor jedem Lesen werden Runtime-Lebensdauer, feste Projekt-ID, bereiter Modulzustand und Vorbereitung geprüft; pro Aufruf werden aktuelle lokale Revision und Modulgeneration erfasst. Nach dem Await müssen Scope, Revision und Generation weiterhin passen. Ein währenddessen deaktiviertes und wieder aktiviertes Modul erhält deshalb kein altes Ergebnis. Ein neuer Aufruf kann nach gültiger Reaktivierung wieder funktionieren. Diese Prüfung gilt auch für separat behaltene Reader, nicht nur innerhalb eines Registry-Handlers.
+
+Änderungen derselben Projekt-ID zwischen Aufrufen verlangen zunächst eine erneute ausdrückliche Historienvorbereitung. Bis dahin meldet der Port `ModuleUnavailable`, ohne das gesunde Modul dauerhaft als fehlgeschlagen zu markieren; danach kann derselbe Reader wieder lesen. Echte Daten-/Archivfehler werden dadurch nicht verborgen. Ein Projekt-ID-Wechsel, Stop oder überholtes Ergebnis innerhalb eines Aufrufs wird abgewiesen; der Reader wird nicht auf ein anderes Projekt umgeleitet. Die bestehenden Modulkontextregeln können einen überholten Kontext deaktivieren.
+
+Dies ist eine ausdrückliche interne Zuteilung an vertrauenswürdigen Pythoncode, keine Installation von Modulcode oder Sicherheitsgrenze im selben Prozess. Eine normale Bedienoberfläche, automatische Erfassung und Schreibfreigabe für Fachmodule entstehen dadurch nicht.
+
 ## Atomare Installation und Wiederholung
 
 Der vorhandene Speicherbesitzer beginnt `BEGIN IMMEDIATE` und prüft die globale Datenbankkennung/-version, bevor Historienobjekte untersucht werden. Tabellen, Index, Versionszeile und abschließende Prüfung liegen in derselben Transaktion. Es wird kein `executescript` mit implizitem Commit verwendet. Bei einem Fehler werden alle neuen Objekte und Metadaten zurückgerollt; bestehende Konfigurationsdokumente bleiben erhalten.
@@ -106,4 +120,4 @@ Konkurrierende Installationen werden über die gemeinsame SQLite-Schreibtransakt
 
 ## Noch offen
 
-Nächste Schritte sind ein ausdrücklich zugeteilter Fachmodulzugang, Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrücklichen Kern-/Runtime-Funktionen aufrufen.
+Nächste Schritte sind Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme. Es gibt noch keinen im Produkt laufenden Messsammler; Fachmodule erhalten nur den ausdrücklich zugeteilten lesenden Port. Schreiboperationen bleiben beim vorhandenen vertrauenswürdigen Kern-/Runtime-Code.
