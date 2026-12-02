@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Grundmodul 0.1.7 bindet ausdrückliche Historienoperationen an Projekt, lokale Revision und Runtime-Lebensdauer. Stop wartet angenommene Arbeit ab und sperrt wartende neue Aufrufe; veraltete Ergebnisse werden verworfen. Bereits bestätigte Altprojekt-Schreibvorgänge bleiben erhalten. Keine automatische Vorbereitung oder Erfassung.
+
 - Projektverwaltung 0.1.4 kann den Historienzugang ausdrücklich für den geladenen Projektstand über denselben SQLite-Besitzer vorbereiten. Lokale Inhaltsrevision vor Vorbereitung prüfen und angenommene Arbeit unter dem Projektlock abwarten. Keine automatische Installation beim Laden/Import/Status und noch kein Runtime-Stop- oder späterer Aktualitätsnachweis.
 
 - Asynchronen Historienzugang mit unveränderlicher Projektbindung ergänzt. Eingaben vor der Warteschlange prüfen/kopieren, SQLite-Arbeit über einen übergebenen Executor ausführen und bei Abbruch bereits angenommene Arbeit vollständig abwarten. Noch keine automatische Modul-/HA-Anbindung oder Erfassung.

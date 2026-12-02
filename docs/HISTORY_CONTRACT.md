@@ -20,7 +20,7 @@
 
 Scope- und Datensatzkennungen verwenden 1–128 ASCII-Buchstaben, Ziffern, Unterstrich, Punkt oder Bindestrich. Die Quellenkennung darf 1–128 Unicode-Zeichen enthalten; sie muss nicht leer und als UTF-8 darstellbar sein. Qualitätsprobleme sind Listen/Tupel mit höchstens 32 nicht leeren UTF-8-Texten zu jeweils höchstens 256 Zeichen. Listen werden kopiert und zu Tupeln. Ausgaben sind unveränderliche Dataclasses.
 
-Die Kennungen und die Revision sind Herkunftsangaben des Aufrufers. Dieser Vertrag bestätigt weder ihre tatsächliche Zuordnung noch Geräteidentität, elektrische Abdeckung oder das Vorhandensein der referenzierten Konfiguration. Vor Speicherung braucht es einen passenden, abrufbaren Konfigurationsstand mit nachvollziehbarer Messrolle, Einheit, Skalierung und Ausrichtung. Das ist Teil der noch offenen Persistenzanbindung.
+Die Kennungen und die Revision sind Herkunftsangaben des Aufrufers. Dieser reine Datensatzvertrag bestätigt weder ihre tatsächliche Zuordnung noch Geräteidentität, elektrische Abdeckung oder das Vorhandensein der referenzierten Konfiguration. Die gesonderte Speicher-API verlangt einen passenden archivierten Konfigurationsstand und prüft Messstelle, Kanal und Netzanschluss dagegen. Messrichtigkeit und tatsächliche Quellenidentität bleiben Angaben des vertrauenswürdigen Aufrufers.
 
 ## Zeit, Einheit und Qualität
 
@@ -40,4 +40,4 @@ Innerhalb eines Batches ist `(project_id, record_id)` eindeutig. Wiederholt sich
 
 ## Nächster Schritt zur gemeinsamen Datenbank
 
-Der vorhandene Konfigurationsspeicher wird nicht als unbegrenzte Messhistorie verwendet. Die optionale Speicherkomponente mit Migration, Konfigurationsarchiv, atomarer Schreibfunktion, begrenzten Zeitbereichsabfragen und asynchronem Zugang mit fester Projektbindung ist in HISTORY_STORAGE.md beschrieben; Rollback, Wiederöffnen, parallele Zugriffe und Erhalt der Konfiguration werden mit temporären Datenbanken geprüft. Runtime-/HA-Anbindung, Aufbewahrung und gesonderte Korrekturbeziehungen bleiben offen. Erst danach folgen Erfassung, Qualitätsdarstellung und Diagramme. Setup, Import und Status dürfen dadurch keine Gerätezugriffe auslösen.
+Der vorhandene Konfigurationsspeicher wird nicht als unbegrenzte Messhistorie verwendet. Die optionale Speicherkomponente mit Migration, Konfigurationsarchiv, Schreib-/Lese-API, asynchroner Projektbindung und ausdrücklicher Runtime-Schnittstelle ist in HISTORY_STORAGE.md beschrieben; Rollback, Wiederöffnen, parallele Zugriffe und Erhalt der Konfiguration werden mit temporären Datenbanken geprüft. Fachmodulzuteilung, Aufbewahrung und gesonderte Korrekturbeziehungen bleiben offen. Erst danach folgen Erfassung, Qualitätsdarstellung und Diagramme. Setup, Import und Status dürfen dadurch keine Gerätezugriffe auslösen.

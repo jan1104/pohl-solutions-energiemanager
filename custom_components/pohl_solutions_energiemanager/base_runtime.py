@@ -7,6 +7,7 @@ from typing import Any
 from .adapters.connections import ReadOnlyConnectionManager
 from .adapters.modbus_measurement import read_modbus_power_measurement
 from .const import NAME, VERSION
+from .core.history_storage import _archive_key, _prepare_history_append, _prepare_history_query
 from .core.modules import (
     ModuleDependency,
     ModuleExecutionError,
@@ -18,7 +19,7 @@ from .core.modules import (
 from .project_store import ProjectConflictError, ProjectStore
 
 DATA_BASE_RUNTIME = "pohl_solutions_energiemanager_base_runtime"
-CORE_MODULE_VERSION = "0.1.6"
+CORE_MODULE_VERSION = "0.1.7"
 STORAGE_MODULE_VERSION = "0.1.0"
 PROJECT_MODULE_VERSION = "0.1.4"
 
@@ -51,6 +52,9 @@ class BaseRuntime:
         self._stopped = False
         self._module_lock = asyncio.Lock()
         self._connection_lock = asyncio.Lock()
+        self._history_lock = asyncio.Lock()
+        self._history = None
+        self._history_revision = None
         self._connections = None
         self._connection_revision = None
         core_version = ModuleVersion.parse(CORE_MODULE_VERSION)
@@ -98,8 +102,78 @@ class BaseRuntime:
 
     async def _async_stop_connections(self):
         async with self._module_lock:
+            async with self._history_lock:
+                # All accepted history work drains before releasing this lock.
+                self._history = None
+                self._history_revision = None
             async with self._connection_lock:
                 await self._async_close_connections()
+
+    def _check_history_revision(self, expected_revision):
+        if not self._loaded:
+            raise RuntimeError('Base runtime is not loaded')
+        if not isinstance(expected_revision, str) or expected_revision != self._store.revision:
+            raise ProjectConflictError('Projektstand vor der Historienoperation aktualisieren.')
+
+    def _history_for(self, expected_revision):
+        self._check_history_revision(expected_revision)
+        if (self._history is None or self._history_revision != expected_revision
+                or self._history.project_id != self._store.project_id):
+            raise ValueError('History must be explicitly prepared for this project revision')
+        return self._history
+
+    def _check_history_result(self, expected_revision, context):
+        if (not self._loaded or expected_revision != self._store.revision
+                or context.project_id != self._store.project_id or context is not self._history):
+            raise ProjectConflictError('Historienergebnis gehört zu einem überholten Projektstand.')
+
+    async def async_prepare_history(self, *, expected_revision):
+        """Explicitly install/archive the current project; never called by status.
+
+        Preparation may persist before cancellation/project changes are noticed.
+        Do not expose the unguarded context outside this runtime owner.
+        """
+        self._check_history_revision(expected_revision)
+        async with self._history_lock:
+            self._check_history_revision(expected_revision)
+            context = await self._store.async_history_context(expected_revision=expected_revision)
+            if (not self._loaded or expected_revision != self._store.revision
+                    or context.project_id != self._store.project_id):
+                raise ProjectConflictError('Projektstand während der Historienvorbereitung geändert.')
+            self._history = context
+            self._history_revision = expected_revision
+            return {'project_id': context.project_id, 'revision': expected_revision}
+
+    async def async_append_history(self, records, *, expected_revision):
+        self._check_history_revision(expected_revision)
+        samples = _prepare_history_append(self._store.project_id, expected_revision, records)
+        async with self._history_lock:
+            context = self._history_for(expected_revision)
+            result = await context.async_append_samples(expected_revision, samples)
+            self._check_history_result(expected_revision, context)
+            return result
+
+    async def async_read_history(self, grid_id, channel_id, *, expected_revision,
+                                 start, end, limit=256, after=None):
+        self._check_history_revision(expected_revision)
+        start, end, after = _prepare_history_query(
+            self._store.project_id, grid_id, channel_id,
+            start=start, end=end, limit=limit, after=after)
+        async with self._history_lock:
+            context = self._history_for(expected_revision)
+            result = await context.async_read_samples(
+                grid_id, channel_id, start=start, end=end, limit=limit, after=after)
+            self._check_history_result(expected_revision, context)
+            return result
+
+    async def async_get_history_project(self, project_revision, *, expected_revision):
+        self._check_history_revision(expected_revision)
+        _archive_key(self._store.project_id, project_revision)
+        async with self._history_lock:
+            context = self._history_for(expected_revision)
+            result = await context.async_get_project(project_revision)
+            self._check_history_result(expected_revision, context)
+            return result
 
     async def async_register_module(self, manifest, handler, *, schema_version,
                                     compatible_versions=()):

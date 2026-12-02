@@ -75,7 +75,26 @@ Der HA-Executor verwendet genau den vorhandenen gemeinsamen SQLite-Besitzer: Zue
 
 Schema-Installation und Archivierung sind zwei getrennte Transaktionen. Bei einem Fehler kann deshalb die Komponente bereits installiert sein; ein erneuter ausdrücklicher Aufruf prüft diesen Stand und kann die Vorbereitung fortsetzen. Bei Abbruch kann die gesamte Vorbereitung bereits erfolgreich abgeschlossen sein, obwohl der Aufrufer keinen Kontext erhält. Es gibt keinen Rückbau bestätigter Teilschritte.
 
-Laden, Import, Status und normale Integrationseinrichtung rufen diese Methode nicht auf. Es gibt dafür noch keine Bedienfunktion, WebSocket-/Serviceschnittstelle oder laufende Erfassung. Die lokale SHA-Prüfung bei Vorbereitung ist kein Nachweis unveränderter externer Datenbankinhalte oder der späteren Aktualität eines Kontextes. Ein bereits ausgegebener Kontext bleibt eine historische Projektbindung, auch wenn ein anderes Projekt aktiv wird. Die zusätzliche `BaseRuntime`-Bindung mit Stop- und Revisionsschutz bleibt offen.
+Laden, Import, Status und normale Integrationseinrichtung rufen diese Methode nicht auf. Es gibt dafür noch keine Bedienfunktion, WebSocket-/Serviceschnittstelle oder laufende Erfassung. Die lokale SHA-Prüfung bei Vorbereitung ist kein Nachweis unveränderter externer Datenbankinhalte oder der späteren Aktualität eines direkt ausgegebenen Kontextes. Ein solcher Kontext bleibt eine historische Projektbindung, auch wenn ein anderes Projekt aktiv wird. Für Runtime-Aufrufe gelten die folgenden zusätzlichen Grenzen.
+
+## Runtime-Bindung und Stop
+
+Grundmodul 0.1.7 bietet vier ausdrückliche interne Methoden:
+
+| Methode | Verhalten |
+| --- | --- |
+| `async_prepare_history(expected_revision=...)` | Vorbereiten über den Projektbesitzer und Cache an Projekt-ID/Inhaltsrevision binden. Rückgabe ist nur Metadaten, kein ungeschützter Kontext. |
+| `async_append_history(records, expected_revision=...)` | Punkte ausschließlich für genau den vorbereiteten aktuellen Archivstand schreiben. |
+| `async_read_history(grid_id, channel_id, expected_revision=..., start=..., end=..., ...)` | Begrenzte Seite im aktuellen Projekt lesen; die Punkte können verschiedene historische Konfigurationsrevisionen besitzen. |
+| `async_get_history_project(project_revision, expected_revision=...)` | Ausdrücklich bezeichnete historische Konfiguration desselben vorbereiteten Projekts abrufen. |
+
+Jeder Aufruf verlangt eine geladene Runtime und die aktuelle lokale Projekt-SHA. Vor dem ersten Lesen/Schreiben ist die Vorbereitung ausdrücklich aufzurufen. Nach Projektänderung oder -wechsel ist erneut vorzubereiten; ein alter Cache wird nicht still umgeleitet. Batch-/Anfrageeingaben werden schon vor dem Warten auf den Historienlock geprüft und eingefroren beziehungsweise nach UTC normalisiert.
+
+Vor Annahme der Arbeit und nach jedem erfolgreichen Await werden Projekt-/Revisionsbindung geprüft. Ein überholtes Ergebnis wird mit `ProjectConflictError` verworfen. Ein bereits angenommener Schreibvorgang kann dabei noch korrekt im alten Projektarchiv gespeichert worden sein. Das ist keine Rücknahme bestätigter Datenbankarbeit und keine Zusicherung unveränderter externer Datenbankinhalte. Stabile Datensatzkennungen und gezieltes Nachlesen bleiben für die Behandlung unklarer Rückgaben nötig.
+
+Historienoperationen und Vorbereitung laufen über einen gemeinsamen Runtime-Lock. Stop sperrt neue Arbeit sofort und wartet auf bereits angenommene Arbeit einschließlich ihres Abbruch-Drains, bevor er den Cache entfernt. Bereits wartende Aufrufe dürfen danach keine neue Worker-Arbeit starten. Auch ein abgebrochener Stop-Aufrufer wartet auf dieselbe weiterhin besessene Bereinigung. Eine gestoppte Runtime öffnet sich nicht wieder.
+
+Runtime-Start, Status, Import und normale Einrichtung bereiten keine Historie vor. Die direkte Kern-/Projektbesitzer-API bleibt für vertrauenswürdigen Code verfügbar und ist keine Sicherheitsgrenze innerhalb desselben Pythonprozesses. Diese Runtime-Schnittstelle fügt noch keinen Messsammler, Gerätezugriff oder automatischen Fachmodulzugang hinzu.
 
 ## Atomare Installation und Wiederholung
 
@@ -87,4 +106,4 @@ Konkurrierende Installationen werden über die gemeinsame SQLite-Schreibtransakt
 
 ## Noch offen
 
-Nächster Schritt ist die ausdrückliche `BaseRuntime`-Anbindung mit Projekt-, Revisions- und Lebensdauerschutz für Historienoperationen. Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme bleiben offen. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrücklichen Kernfunktionen aufrufen.
+Nächste Schritte sind ein ausdrücklich zugeteilter Fachmodulzugang, Aufbewahrung und Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme. Es gibt noch keinen im Produkt laufenden Messsammler; ausschließlich vertrauenswürdiger Code kann die ausdrücklichen Kern-/Runtime-Funktionen aufrufen.

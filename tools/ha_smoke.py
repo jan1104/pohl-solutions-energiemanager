@@ -275,6 +275,166 @@ async def project_history_context_checks(hass):
             assert empty.snapshot() == before
 
 
+async def runtime_history_lifecycle_checks(hass):
+    """Real HA executor/SQLite history stays explicit, revision-bound and drainable."""
+    from dataclasses import replace
+    from threading import Event
+
+    from custom_components.pohl_solutions_energiemanager.base_runtime import BaseRuntime
+    from custom_components.pohl_solutions_energiemanager.const import DOMAIN
+    from custom_components.pohl_solutions_energiemanager.core.history import PowerHistorySample
+    from custom_components.pohl_solutions_energiemanager.core.history_storage import PowerHistoryStorage
+    from custom_components.pohl_solutions_energiemanager.core.project_v2 import migrate_project_v1_to_v2
+    from custom_components.pohl_solutions_energiemanager.project_store import ProjectConflictError, ProjectStore
+
+    async def expect(error, operation):
+        try:
+            await operation
+        except error:
+            return
+        raise AssertionError(f"Expected {error}")
+
+    with tempfile.TemporaryDirectory() as isolated:
+        root = Path(isolated)
+        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))):
+            store = ProjectStore(hass)
+            await store.async_load()
+            project = migrate_project_v1_to_v2(json.loads(
+                (ROOT / "examples/simple-project.json").read_text(encoding="utf-8")))
+            await store.async_import(json.dumps(project), expected_revision=store.revision)
+            runtime = BaseRuntime(store)
+            await runtime.async_start()
+            await runtime.async_system_status()
+            revision = store.revision
+            now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            query = {"start": now, "end": now + timedelta(seconds=1)}
+            sample = PowerHistorySample(
+                "runtime_quality_1", project["id"], "grid_main", "grid_primary", "power_grid",
+                "synthetic_unconfigured_source", revision, now, None, None, None,
+                ("source_unconfigured",))
+            jobs = []
+
+            def no_history_schema():
+                with sqlite3.connect(root / ".storage" / f"{DOMAIN}.sqlite3") as connection:
+                    return connection.execute(
+                        "SELECT name FROM sqlite_master WHERE name LIKE 'power_history_%'").fetchall() == []
+
+            try:
+                await expect(ValueError, runtime.async_append_history(
+                    [sample], expected_revision=revision))
+                await expect(ValueError, runtime.async_read_history(
+                    "grid_main", "power_grid", expected_revision=revision, **query))
+                assert await hass.async_add_executor_job(no_history_schema)
+                await expect(ProjectConflictError, runtime.async_prepare_history(expected_revision="0" * 64))
+                assert await hass.async_add_executor_job(no_history_schema)
+                assert await runtime.async_prepare_history(expected_revision=revision) == {
+                    "project_id": project["id"], "revision": revision}
+                assert await runtime.async_append_history([sample], expected_revision=revision) == 1
+                assert await runtime.async_read_history(
+                    "grid_main", "power_grid", expected_revision=revision, **query) == (sample,)
+                assert await runtime.async_get_history_project(revision, expected_revision=revision) == project
+
+                project["name"] = "Synthetic history revision two"
+                await store.async_import(json.dumps(project), expected_revision=revision)
+                current = store.revision
+                await expect(ProjectConflictError, runtime.async_read_history(
+                    "grid_main", "power_grid", expected_revision=revision, **query))
+                await expect(ValueError, runtime.async_read_history(
+                    "grid_main", "power_grid", expected_revision=current, **query))
+                assert await runtime.async_prepare_history(expected_revision=current) == {
+                    "project_id": project["id"], "revision": current}
+                sample = replace(sample, record_id="runtime_quality_2", project_revision=current)
+
+                # Accepted writes may commit to the captured archive; stale results must fail.
+                entered, release = Event(), Event()
+                original_append = PowerHistoryStorage.append_samples
+
+                def gated_append(handle, *args):
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("Runtime history write fixture was not released")
+                    return original_append(handle, *args)
+
+                with patch.object(PowerHistoryStorage, "append_samples", gated_append):
+                    writing = asyncio.create_task(runtime.async_append_history([sample], expected_revision=current))
+                    jobs.append(writing)
+                    try:
+                        assert await hass.async_add_executor_job(entered.wait, 5)
+                        project["name"] = "Synthetic history changed during write"
+                        await store.async_import(json.dumps(project), expected_revision=current)
+                    finally:
+                        release.set()
+                    await expect(ProjectConflictError, writing)
+                captured = PowerHistoryStorage(store._repository)
+                persisted = await hass.async_add_executor_job(lambda: captured.read_samples(
+                    project["id"], "grid_main", "power_grid", **query))
+                assert persisted == (replace(sample, record_id="runtime_quality_1", project_revision=revision), sample)
+
+                current = store.revision
+                await runtime.async_prepare_history(expected_revision=current)
+                entered, release = Event(), Event()
+                original_read = PowerHistoryStorage.read_samples
+
+                def gated_read(handle, *args, **kwargs):
+                    result = original_read(handle, *args, **kwargs)
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("Runtime history read fixture was not released")
+                    return result
+
+                with patch.object(PowerHistoryStorage, "read_samples", gated_read):
+                    reading = asyncio.create_task(runtime.async_read_history(
+                        "grid_main", "power_grid", expected_revision=current, **query))
+                    jobs.append(reading)
+                    try:
+                        assert await hass.async_add_executor_job(entered.wait, 5)
+                        project["id"] = "runtime-history-new-project"
+                        await store.async_import(json.dumps(project), expected_revision=current)
+                    finally:
+                        release.set()
+                    await expect(ProjectConflictError, reading)
+
+                current = store.revision
+                assert await runtime.async_prepare_history(expected_revision=current) == {
+                    "project_id": project["id"], "revision": current}
+                assert await runtime.async_get_history_project(current, expected_revision=current) == project
+                sample = replace(sample, record_id="runtime_quality_after_switch",
+                                 project_id=project["id"], project_revision=current)
+                entered, release = Event(), Event()
+                with patch.object(PowerHistoryStorage, "append_samples", gated_append), patch.object(
+                        PowerHistoryStorage, "read_samples", side_effect=AssertionError("Queued read ran after stop")):
+                    writing = asyncio.create_task(runtime.async_append_history([sample], expected_revision=current))
+                    jobs.append(writing)
+                    try:
+                        assert await hass.async_add_executor_job(entered.wait, 5)
+                        queued = asyncio.create_task(runtime.async_read_history(
+                            "grid_main", "power_grid", expected_revision=current, **query))
+                        jobs.append(queued)
+                        await asyncio.sleep(0)
+                        stopping = asyncio.create_task(runtime.async_stop())
+                        jobs.append(stopping)
+                        await asyncio.sleep(0)
+                        assert not stopping.done() and not runtime._loaded
+                        stopping.cancel()
+                        await asyncio.sleep(0)
+                        assert not stopping.done() and runtime._history_lock.locked()
+                    finally:
+                        release.set()
+                    await expect(ProjectConflictError, writing)
+                    await expect(RuntimeError, queued)
+                    await expect(asyncio.CancelledError, stopping)
+                assert runtime._history is None and runtime._history_revision is None
+                persisted = await hass.async_add_executor_job(lambda: captured.read_samples(
+                    project["id"], "grid_main", "power_grid", **query))
+                assert persisted == (sample,)
+                await expect(RuntimeError, runtime.async_prepare_history(expected_revision=current))
+            finally:
+                try:
+                    await runtime.async_stop()
+                finally:
+                    await asyncio.gather(*jobs, return_exceptions=True)
+
+
 async def sqlite_migration_checks(hass):
     """Use real HA executor and real SQLite, isolated from the integration project."""
     from threading import Event
@@ -1379,6 +1539,7 @@ async def main() -> None:
         try:
             await revision_cache_checks(hass)
             await project_history_context_checks(hass)
+            await runtime_history_lifecycle_checks(hass)
             await sqlite_migration_checks(hass)
             await connection_lifecycle_checks(hass)
             await module_context_registration_checks(hass)
@@ -1584,7 +1745,7 @@ async def main() -> None:
                     assert system["database"]["backend"] == "sqlite" and system["database"]["project_persisted"] is True
                     assert {module["id"] for module in system["modules"]} == {"core", "storage", "project"}
                     assert {module["id"]: module["version"] for module in system["modules"]} == {
-                        "core": "0.1.6", "storage": "0.1.0", "project": "0.1.4"}
+                        "core": "0.1.7", "storage": "0.1.0", "project": "0.1.4"}
                     assert all(module["status"] == "ready" for module in system["modules"])
                     assert DATA_BASE_RUNTIME in hass.data
                     empty = await hass.services.async_call(DOMAIN, "project_status", {}, blocking=True, return_response=True)
