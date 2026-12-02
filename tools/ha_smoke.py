@@ -299,6 +299,7 @@ async def runtime_history_lifecycle_checks(hass):
         with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))):
             store = ProjectStore(hass)
             await store.async_load()
+            await store.async_ensure_project('Synthetic runtime history', 'runtime-history-fixture')
             project = migrate_project_v1_to_v2(json.loads(
                 (ROOT / "examples/simple-project.json").read_text(encoding="utf-8")))
             await store.async_import(json.dumps(project), expected_revision=store.revision)
