@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Ausdrückliche Historienwartung im projektgebundenen asynchronen Kernzugang ergänzt: Scope/Limit und UTC-Stichtag vor der Warteschlange prüfen, eine begrenzte Charge über den gemeinsamen Executor ausführen und angenommene Arbeit auch bei wiederholtem Abbruch abwarten. Erneute Löschaufrufe können weitere Chargen entfernen; keine automatische Wiederholung, Runtime-/Modulfreigabe oder Aufbewahrungspolitik.
+
 - Historienpunkte über eine ausdrückliche synchrone Kernmethode begrenzt entfernen: benannter Projekt-/Netz-/Kanalbezug, Pflichtstichtag nach Aufzeichnungszeit und höchstens 256 geprüfte Punkte je Transaktion. Fehler rollen die ganze Charge zurück; Archive und Konfiguration bleiben erhalten. Keine automatische Aufbewahrung, Runtime-/Modulfreigabe oder produktive Löschung.
 
 - Grundmodul 0.1.8 teilt Fachmodulen Historie ausdrücklich nur lesend zu. Standard bleibt ohne Historienzugang; Opt-in verlangt vorbereiteten Projektstand und deklarierte Abhängigkeiten. Behaltene Reader prüfen Projekt, Modulzustand und Generation; fehlende erneute Vorbereitung bleibt vorübergehende Nichtverfügbarkeit. Keine automatische Erfassung oder Schreibfreigabe.

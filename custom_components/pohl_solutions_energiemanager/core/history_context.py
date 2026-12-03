@@ -5,7 +5,7 @@ from functools import partial
 
 from .history import _identity
 from .history_storage import (PowerHistoryStorage, _archive_key, _prepare_history_append,
-                              _prepare_history_query)
+                              _prepare_history_prune, _prepare_history_query)
 from .module_context import _async_complete
 from .project_v2 import validate_project_document
 from .storage import _encode
@@ -53,3 +53,13 @@ class AsyncPowerHistory:
         return await _async_complete(self._executor, partial(
             self._handle.read_samples, self.project_id, grid_id, channel_id,
             start=start, end=end, limit=limit, after=after))
+
+    async def async_prune_samples(self, grid_id, channel_id, *, before, limit=256):
+        """Explicit core maintenance; cancellation may follow a committed batch.
+
+        Repeating this request may delete another batch, unlike append retries.
+        No clock, policy, runtime grant or module permission is inferred.
+        """
+        before = _prepare_history_prune(self.project_id, grid_id, channel_id, before=before, limit=limit)
+        return await _async_complete(self._executor, partial(
+            self._handle.prune_samples, self.project_id, grid_id, channel_id, before=before, limit=limit))

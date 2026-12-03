@@ -12,7 +12,6 @@ from threading import Barrier
 import pytest
 
 from core.history import PowerHistorySample
-from core.history_context import AsyncPowerHistory
 from core.history_reader import ModuleHistoryReader
 from core.history_storage import PowerHistoryStorage
 from core.storage import SQLiteStorage, StorageSchemaError
@@ -173,13 +172,12 @@ def test_parallel_prunes_never_double_count_or_touch_newer_points(tmp_path):
     assert stored_ids(store) == []
 
 
-def test_prune_is_not_exposed_through_async_or_module_port_and_never_installs(tmp_path):
+def test_prune_is_not_exposed_through_module_port_and_never_installs(tmp_path):
     store, _, _, point = repository(tmp_path)
     store = SQLiteStorage(tmp_path / 'no-component.sqlite')
     store.initialize()
     owner = PowerHistoryStorage(store)
     with pytest.raises(StorageSchemaError):
         prune(owner, point)
-    for port in (AsyncPowerHistory(point.project_id, owner, lambda op: None),
-                 ModuleHistoryReader(point.project_id, lambda: None, lambda: None)):
-        assert not hasattr(port, 'prune_samples') and not hasattr(port, 'async_prune_samples')
+    port = ModuleHistoryReader(point.project_id, lambda: None, lambda: None)
+    assert not hasattr(port, 'prune_samples') and not hasattr(port, 'async_prune_samples')

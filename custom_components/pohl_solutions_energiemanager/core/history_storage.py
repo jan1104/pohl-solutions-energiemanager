@@ -76,6 +76,15 @@ def _prepare_history_append(project_id, project_revision, records):
     return samples
 
 
+def _prepare_history_prune(project_id, grid_id, channel_id, *, before, limit):
+    for value in (project_id, grid_id, channel_id):
+        _identity(value)
+    before = _utc(before)
+    if type(limit) is not int or not 1 <= limit <= 256:
+        raise ValueError('History prune limit must be between 1 and 256')
+    return before
+
+
 def _prepare_history_query(project_id, grid_id, channel_id, *, start, end, limit, after):
     for value in (project_id, grid_id, channel_id):
         _identity(value)
@@ -302,11 +311,7 @@ class PowerHistoryStorage:
         inferred. Only canonical points with verified archive mappings qualify;
         any error aborts the whole transaction. This API is not a module port.
         """
-        for value in (project_id, grid_id, channel_id):
-            _identity(value)
-        before = _utc(before)
-        if type(limit) is not int or not 1 <= limit <= 256:
-            raise ValueError('History prune limit must be between 1 and 256')
+        before = _prepare_history_prune(project_id, grid_id, channel_id, before=before, limit=limit)
         with self._storage._transaction() as connection:
             self._check_schema(connection)
             rows = connection.execute(
