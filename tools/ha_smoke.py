@@ -436,6 +436,200 @@ async def runtime_history_lifecycle_checks(hass):
                     await asyncio.gather(*jobs, return_exceptions=True)
 
 
+async def runtime_history_prune_checks(hass):
+    """Explicit pruning keeps scope, cutoff and accepted-work ownership in real HA."""
+    from copy import deepcopy
+    from dataclasses import replace
+    from datetime import tzinfo
+    from threading import Event
+
+    from custom_components.pohl_solutions_energiemanager.base_runtime import BaseRuntime
+    from custom_components.pohl_solutions_energiemanager.core.history import PowerHistorySample
+    from custom_components.pohl_solutions_energiemanager.core.history_storage import PowerHistoryStorage
+    from custom_components.pohl_solutions_energiemanager.core.project_v2 import migrate_project_v1_to_v2
+    from custom_components.pohl_solutions_energiemanager.project_store import ProjectConflictError, ProjectStore
+
+    async def expect(error, operation):
+        try:
+            await operation
+        except error:
+            return
+        raise AssertionError(f"Expected {error.__name__}")
+
+    class MutableZone(tzinfo):
+        offset = timedelta(hours=1)
+
+        def utcoffset(self, value):
+            return self.offset
+
+    with tempfile.TemporaryDirectory() as isolated:
+        root = Path(isolated)
+        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))):
+            store = ProjectStore(hass)
+            await store.async_load()
+            await store.async_ensure_project("Synthetic pruning", "prune-fixture")
+            project = migrate_project_v1_to_v2(json.loads(
+                (ROOT / "examples/simple-project.json").read_text(encoding="utf-8")))
+            branch = deepcopy(project["channels"][0])
+            branch["id"] = "power_branch"
+            project["channels"].append(branch)
+            project["measurements"].append({"id": "branch_primary", "name": "Synthetic branch",
+                "role": "branch", "node_id": "storage", "channel_id": "power_branch", "includes_device_ids": []})
+            await store.async_import(json.dumps(project), expected_revision=store.revision)
+            runtime = BaseRuntime(store)
+            await runtime.async_start()
+            jobs = []
+            now = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
+            revision = store.revision
+            captured = PowerHistoryStorage(store._repository)
+            query = {"start": now, "end": now + timedelta(seconds=10)}
+
+            def sample(index, *, project_id=None, project_revision=None):
+                return PowerHistorySample(
+                    f"synthetic_prune_{index}", project_id or project["id"], "grid_main", "grid_primary",
+                    "power_grid", "synthetic_unconfigured_source", project_revision or store.revision,
+                    now + timedelta(seconds=index), None, None, None, ("source_unconfigured",))
+
+            async def read_scope(project_id, channel_id="power_grid"):
+                return await hass.async_add_executor_job(lambda: captured.read_samples(
+                    project_id, "grid_main", channel_id, **query))
+
+            try:
+                await expect(ValueError, runtime.async_prune_history(
+                    "grid_main", "power_grid", expected_revision=revision, before=now))
+                with patch.object(PowerHistoryStorage, "prune_samples", side_effect=AssertionError("Invalid prune reached worker")):
+                    await runtime._history_lock.acquire()
+                    try:
+                        for invalid in ({"before": now.replace(tzinfo=None)}, {"before": None},
+                                        {"before": now, "limit": True}, {"before": now, "limit": 0},
+                                        {"before": now, "limit": 257}):
+                            await expect(ValueError, asyncio.wait_for(runtime.async_prune_history(
+                                "grid_main", "power_grid", expected_revision=revision, **invalid), 1))
+                        await expect(ProjectConflictError, asyncio.wait_for(runtime.async_prune_history(
+                            "grid_main", "power_grid", expected_revision="0" * 64, before=now), 1))
+                    finally:
+                        runtime._history_lock.release()
+                await runtime.async_prepare_history(expected_revision=revision)
+                points = [sample(index) for index in range(4)]
+                branch_point = replace(points[0], record_id="synthetic_branch", measurement_id="branch_primary",
+                                       channel_id="power_branch")
+                await runtime.async_append_history([*points, branch_point], expected_revision=revision)
+                other = deepcopy(project)
+                other["id"] = "other-prune-project"
+                other_revision = await hass.async_add_executor_job(captured.archive_project, other)
+                other_point = sample(0, project_id=other["id"], project_revision=other_revision)
+                await hass.async_add_executor_job(captured.append_samples, other["id"], other_revision, [other_point])
+                assert await runtime.async_prune_history("grid_main", "power_grid", expected_revision=revision,
+                    before=now + timedelta(seconds=2), limit=1) == 1
+                assert await read_scope(project["id"]) == tuple(points[1:])
+                assert await runtime.async_prune_history("grid_main", "power_grid", expected_revision=revision,
+                    before=now + timedelta(seconds=2)) == 1
+                assert await read_scope(project["id"]) == tuple(points[2:])
+                assert await read_scope(project["id"], "power_branch") == (branch_point,)
+                assert await read_scope(other["id"]) == (other_point,)
+                assert await runtime.async_prune_history("other_grid", "power_grid", expected_revision=revision,
+                    before=now + timedelta(seconds=10)) == 0
+
+                # Normalize a mutable timezone before waiting for runtime ownership.
+                zone = MutableZone()
+                cutoff = datetime(2026, 12, 3, 13, 0, 3, tzinfo=zone)
+                await runtime._history_lock.acquire()
+                try:
+                    pending = asyncio.create_task(runtime.async_prune_history(
+                        "grid_main", "power_grid", expected_revision=revision, before=cutoff))
+                    jobs.append(pending)
+                    await asyncio.sleep(0)
+                    zone.offset = timedelta(hours=2)
+                finally:
+                    runtime._history_lock.release()
+                assert await pending == 1
+                assert await read_scope(project["id"]) == (points[3],)
+
+                # A queued old revision never reaches the database worker.
+                with patch.object(PowerHistoryStorage, "prune_samples", side_effect=AssertionError("Obsolete queued prune ran")):
+                    await runtime._history_lock.acquire()
+                    try:
+                        pending = asyncio.create_task(runtime.async_prune_history(
+                            "grid_main", "power_grid", expected_revision=revision, before=now + timedelta(seconds=4)))
+                        jobs.append(pending)
+                        await asyncio.sleep(0)
+                        project["name"] = "Synthetic revision before prune lock"
+                        await store.async_import(json.dumps(project), expected_revision=revision)
+                    finally:
+                        runtime._history_lock.release()
+                    await expect(ProjectConflictError, pending)
+                revision = store.revision
+                await runtime.async_prepare_history(expected_revision=revision)
+                entered, release = Event(), Event()
+                original_prune = PowerHistoryStorage.prune_samples
+
+                def gated_prune(handle, *args, **kwargs):
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("Runtime prune fixture was not released")
+                    return original_prune(handle, *args, **kwargs)
+
+                old_project_id = project["id"]
+                with patch.object(PowerHistoryStorage, "prune_samples", gated_prune):
+                    pending = asyncio.create_task(runtime.async_prune_history("grid_main", "power_grid",
+                        expected_revision=revision, before=now + timedelta(seconds=4)))
+                    jobs.append(pending)
+                    try:
+                        assert await hass.async_add_executor_job(entered.wait, 5)
+                        project["id"] = "prune-project-after-switch"
+                        await store.async_import(json.dumps(project), expected_revision=revision)
+                    finally:
+                        release.set()
+                    await expect(ProjectConflictError, pending)
+                assert await read_scope(old_project_id) == ()
+                assert await read_scope(old_project_id, "power_branch") == (branch_point,)
+                assert await read_scope(other["id"]) == (other_point,)
+
+                revision = store.revision
+                await runtime.async_prepare_history(expected_revision=revision)
+                final_points = [sample(0), sample(1)]
+                await runtime.async_append_history(final_points, expected_revision=revision)
+                entered, release = Event(), Event()
+                calls = []
+
+                def tracked_prune(handle, *args, **kwargs):
+                    calls.append(args)
+                    return gated_prune(handle, *args, **kwargs)
+
+                with patch.object(PowerHistoryStorage, "prune_samples", tracked_prune):
+                    pending = asyncio.create_task(runtime.async_prune_history("grid_main", "power_grid",
+                        expected_revision=revision, before=now + timedelta(seconds=2), limit=1))
+                    jobs.append(pending)
+                    try:
+                        assert await hass.async_add_executor_job(entered.wait, 5)
+                        for _ in range(2):
+                            pending.cancel()
+                            await asyncio.sleep(0)
+                            assert not pending.done() and runtime._history_lock.locked()
+                        queued = asyncio.create_task(runtime.async_prune_history("grid_main", "power_grid",
+                            expected_revision=revision, before=now + timedelta(seconds=2), limit=1))
+                        jobs.append(queued)
+                        await asyncio.sleep(0)
+                        stopping = asyncio.create_task(runtime.async_stop())
+                        jobs.append(stopping)
+                        await asyncio.sleep(0)
+                        assert not stopping.done() and not runtime._loaded
+                    finally:
+                        release.set()
+                    await expect(asyncio.CancelledError, pending)
+                    await expect(RuntimeError, queued)
+                    await stopping
+                assert len(calls) == 1
+                # Cancellation is ambiguous to callers: observe, never retry deletion.
+                assert await read_scope(project["id"]) == (final_points[1],)
+                assert runtime._history is None
+            finally:
+                try:
+                    await runtime.async_stop()
+                finally:
+                    await asyncio.gather(*jobs, return_exceptions=True)
+
+
 async def module_history_optin_checks(hass):
     """Explicit module history access is a guarded read-only port, never a collector."""
     from threading import Event
@@ -525,7 +719,8 @@ async def module_history_optin_checks(hass):
                     assert calls == []
                 reader = context.history
                 assert reader.project_id == context.project_id == project["id"]
-                for forbidden in ("async_append_samples", "async_archive_project", "initialize", "async_initialize",
+                for forbidden in ("async_append_samples", "async_archive_project", "async_prune_samples", "async_prune_history",
+                                  "initialize", "async_initialize",
                                   "async_put", "storage", "_handle"):
                     assert not hasattr(reader, forbidden)
                 assert await runtime.registry.async_call("history_consumer", "explicit_read") == ((sample,), project)
@@ -1700,6 +1895,7 @@ async def main() -> None:
             await revision_cache_checks(hass)
             await project_history_context_checks(hass)
             await runtime_history_lifecycle_checks(hass)
+            await runtime_history_prune_checks(hass)
             await module_history_optin_checks(hass)
             await sqlite_migration_checks(hass)
             await connection_lifecycle_checks(hass)
@@ -1906,7 +2102,7 @@ async def main() -> None:
                     assert system["database"]["backend"] == "sqlite" and system["database"]["project_persisted"] is True
                     assert {module["id"] for module in system["modules"]} == {"core", "storage", "project"}
                     assert {module["id"]: module["version"] for module in system["modules"]} == {
-                        "core": "0.1.8", "storage": "0.1.0", "project": "0.1.4"}
+                        "core": "0.1.9", "storage": "0.1.0", "project": "0.1.4"}
                     assert all(module["status"] == "ready" for module in system["modules"])
                     assert DATA_BASE_RUNTIME in hass.data
                     empty = await hass.services.async_call(DOMAIN, "project_status", {}, blocking=True, return_response=True)

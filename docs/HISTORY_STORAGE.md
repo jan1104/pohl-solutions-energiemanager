@@ -81,7 +81,7 @@ Laden, Import, Status und normale Integrationseinrichtung rufen diese Methode ni
 
 ## Runtime-Bindung und Stop
 
-Seit Grundmodul 0.1.7 gibt es vier ausdrückliche interne Methoden:
+Grundmodul 0.1.7 führte vier ausdrückliche interne Methoden ein; seit 0.1.9 ergänzt eine fünfte die begrenzte Wartung:
 
 | Methode | Verhalten |
 | --- | --- |
@@ -89,6 +89,7 @@ Seit Grundmodul 0.1.7 gibt es vier ausdrückliche interne Methoden:
 | `async_append_history(records, expected_revision=...)` | Punkte ausschließlich für genau den vorbereiteten aktuellen Archivstand schreiben. |
 | `async_read_history(grid_id, channel_id, expected_revision=..., start=..., end=..., ...)` | Begrenzte Seite im aktuellen Projekt lesen; die Punkte können verschiedene historische Konfigurationsrevisionen besitzen. |
 | `async_get_history_project(project_revision, expected_revision=...)` | Ausdrücklich bezeichnete historische Konfiguration desselben vorbereiteten Projekts abrufen. |
+| `async_prune_history(grid_id, channel_id, expected_revision=..., before=..., limit=256)` | Genau eine begrenzte Charge vor einem ausdrücklich genannten UTC-Stichtag entfernen. Kein automatischer Ablauf. |
 
 Jeder Aufruf verlangt eine geladene Runtime und die aktuelle lokale Projekt-SHA. Vor dem ersten Lesen/Schreiben ist die Vorbereitung ausdrücklich aufzurufen. Nach Projektänderung oder -wechsel ist erneut vorzubereiten; ein alter Cache wird nicht still umgeleitet. Batch-/Anfrageeingaben werden schon vor dem Warten auf den Historienlock geprüft und eingefroren beziehungsweise nach UTC normalisiert.
 
@@ -97,6 +98,8 @@ Vor Annahme der Arbeit und nach jedem erfolgreichen Await werden Projekt-/Revisi
 Historienoperationen und Vorbereitung laufen über einen gemeinsamen Runtime-Lock. Stop sperrt neue Arbeit sofort und wartet auf bereits angenommene Arbeit einschließlich ihres Abbruch-Drains, bevor er den Cache entfernt. Bereits wartende Aufrufe dürfen danach keine neue Worker-Arbeit starten. Auch ein abgebrochener Stop-Aufrufer wartet auf dieselbe weiterhin besessene Bereinigung. Eine gestoppte Runtime öffnet sich nicht wieder.
 
 Runtime-Start, Status, Import und normale Einrichtung bereiten keine Historie vor. Die direkte Kern-/Projektbesitzer-API bleibt für vertrauenswürdigen Code verfügbar und ist keine Sicherheitsgrenze innerhalb desselben Pythonprozesses. Diese Runtime-Schnittstelle fügt noch keinen Messsammler, Gerätezugriff oder automatischen Fachmodulzugang hinzu.
+
+Die Wartung verwendet denselben Historienlock, Projekt-/Revisionsschutz und Stop-Drain wie Lesen und Schreiben. Ihr Stichtag wird bereits vor dem Lock nach UTC fixiert; eine wartende Anfrage darf nach Projektwechsel oder Stop keinen neuen Worker starten. Änderungen während einer bereits angenommenen Löschung können die Ergebnisrückgabe mit `ProjectConflictError` verwerfen, obwohl die Charge im ursprünglichen Projekt bereits gelöscht wurde. Abbruch kann ebenso nach Commit gemeldet werden. In beiden Fällen den verbleibenden Bereich ausdrücklich nachlesen: Ein erneuter Prune kann die nächste Charge entfernen und wird niemals automatisch wiederholt. Es gibt keine Rücknahme bestätigter Löschungen, Benutzer-/WebSocket-Schnittstelle, Fachmodulfreigabe oder vorgegebene Aufbewahrungsdauer.
 
 ## Historie einem Fachmodul nur lesend zuteilen
 
@@ -126,8 +129,8 @@ Die synchrone Kernmethode `prune_samples(project_id, grid_id, channel_id, before
 
 Komponentenprüfung, Auswahl, kanonische Punktprüfung, Archiv-/Zuordnungsprüfung und Löschung liegen in einer gemeinsamen Schreibtransaktion. Erst nachdem alle ausgewählten Kandidaten geprüft wurden, beginnt die Löschung. Auch ein späterer Fehler rollt die gesamte Charge zurück. Ein kanonischer Punkt ohne Leistungswert mit dokumentierten Qualitätsproblemen darf ebenfalls verfallen. Beschädigte Kandidaten werden dagegen nicht still entfernt. Dies prüft die ausgewählte Charge, nicht die Integrität der gesamten Datenbank.
 
-Projektarchive und Konfigurationsdokumente bleiben vollständig erhalten, auch wenn kein Punkt mehr auf ein Archiv verweist. Es gibt keine automatische Archivbereinigung, kein `VACUUM` und keine Zusicherung freigegebenen Dateispeicherplatzes. Die Methode installiert kein Schema. Der asynchrone Kernzugang unterstützt diese ausdrückliche Wartung; Runtime und Fachmodulport erhalten keine Löschmethode. Keine Uhr, Standardaufbewahrungsdauer, Zeitsteuerung oder produktive Löschung wird dadurch aktiviert. Die Abnahme verwendet ausschließlich synthetische temporäre SQLite-Dateien.
+Projektarchive und Konfigurationsdokumente bleiben vollständig erhalten, auch wenn kein Punkt mehr auf ein Archiv verweist. Es gibt keine automatische Archivbereinigung, kein `VACUUM` und keine Zusicherung freigegebenen Dateispeicherplatzes. Die Methode installiert kein Schema. Asynchroner Kernzugang und Runtime unterstützen diese ausdrückliche Wartung; der Fachmodulport erhält keine Löschmethode. Keine Uhr, Standardaufbewahrungsdauer, Zeitsteuerung oder produktive Löschung wird dadurch aktiviert. Die Abnahme verwendet ausschließlich synthetische temporäre SQLite-Dateien.
 
 ## Noch offen
 
-Nächste Schritte sind Aufbewahrungspolitik und deren ausdrückliche Laufzeitanbindung, Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme. Es gibt noch keinen im Produkt laufenden Messsammler; Fachmodule erhalten nur den ausdrücklich zugeteilten lesenden Port. Schreiboperationen bleiben beim vorhandenen vertrauenswürdigen Kern-/Runtime-Code.
+Nächste Schritte sind Aufbewahrungspolitik und Bedienfreigabe, Korrekturbeziehungen sowie eine ausdrückliche Erfassung und Diagramme. Es gibt noch keinen im Produkt laufenden Messsammler; Fachmodule erhalten nur den ausdrücklich zugeteilten lesenden Port. Schreiboperationen bleiben beim vorhandenen vertrauenswürdigen Kern-/Runtime-Code.

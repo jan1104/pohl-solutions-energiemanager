@@ -8,7 +8,8 @@ from typing import Any
 from .adapters.connections import ReadOnlyConnectionManager
 from .adapters.modbus_measurement import read_modbus_power_measurement
 from .const import NAME, VERSION
-from .core.history_storage import _archive_key, _prepare_history_append, _prepare_history_query
+from .core.history_storage import (_archive_key, _prepare_history_append,
+                                   _prepare_history_prune, _prepare_history_query)
 from .core.history_reader import ModuleHistoryReader
 from .core.modules import (
     ModuleDependency,
@@ -21,7 +22,7 @@ from .core.modules import (
 from .project_store import ProjectConflictError, ProjectStore
 
 DATA_BASE_RUNTIME = "pohl_solutions_energiemanager_base_runtime"
-CORE_MODULE_VERSION = "0.1.8"
+CORE_MODULE_VERSION = "0.1.9"
 STORAGE_MODULE_VERSION = "0.1.0"
 PROJECT_MODULE_VERSION = "0.1.4"
 
@@ -165,6 +166,21 @@ class BaseRuntime:
             context = self._history_for(expected_revision)
             result = await context.async_read_samples(
                 grid_id, channel_id, start=start, end=end, limit=limit, after=after)
+            self._check_history_result(expected_revision, context)
+            return result
+
+    async def async_prune_history(self, grid_id, channel_id, *, expected_revision, before, limit=256):
+        """Explicit core maintenance guarded by revision and runtime lifetime.
+
+        A committed deletion survives cancellation or an obsolete result.
+        Retrying may remove the next batch; read back instead of auto-retrying.
+        """
+        self._check_history_revision(expected_revision)
+        before = _prepare_history_prune(
+            self._store.project_id, grid_id, channel_id, before=before, limit=limit)
+        async with self._history_lock:
+            context = self._history_for(expected_revision)
+            result = await context.async_prune_samples(grid_id, channel_id, before=before, limit=limit)
             self._check_history_result(expected_revision, context)
             return result
 

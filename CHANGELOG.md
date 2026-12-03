@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Grundmodul 0.1.9 bindet begrenzte Historienwartung an vorbereiteten Projektstand, erwartete Revision und Runtime-Lebensdauer. Stichtag vor Lock fixieren; Stop wartet angenommene Löschungen ab und sperrt wartende neue Jobs. Überholte Rückgaben nehmen bestätigte Löschungen nicht zurück; keine automatische Wiederholung, Aufbewahrungsdauer oder Fachmodul-/Bedienfreigabe.
+
 - Ausdrückliche Historienwartung im projektgebundenen asynchronen Kernzugang ergänzt: Scope/Limit und UTC-Stichtag vor der Warteschlange prüfen, eine begrenzte Charge über den gemeinsamen Executor ausführen und angenommene Arbeit auch bei wiederholtem Abbruch abwarten. Erneute Löschaufrufe können weitere Chargen entfernen; keine automatische Wiederholung, Runtime-/Modulfreigabe oder Aufbewahrungspolitik.
 
 - Historienpunkte über eine ausdrückliche synchrone Kernmethode begrenzt entfernen: benannter Projekt-/Netz-/Kanalbezug, Pflichtstichtag nach Aufzeichnungszeit und höchstens 256 geprüfte Punkte je Transaktion. Fehler rollen die ganze Charge zurück; Archive und Konfiguration bleiben erhalten. Keine automatische Aufbewahrung, Runtime-/Modulfreigabe oder produktive Löschung.
