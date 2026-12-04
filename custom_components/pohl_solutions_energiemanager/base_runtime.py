@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from .adapters.connections import ReadOnlyConnectionManager
+from .adapters.ha_measurement import prepare_ha_power_history_sample
 from .adapters.modbus_measurement import read_modbus_power_measurement
 from .const import NAME, VERSION
 from .core.history_capture import prepare_power_history_sample
@@ -23,7 +24,7 @@ from .core.modules import (
 from .project_store import ProjectConflictError, ProjectStore
 
 DATA_BASE_RUNTIME = "pohl_solutions_energiemanager_base_runtime"
-CORE_MODULE_VERSION = "0.1.10"
+CORE_MODULE_VERSION = "0.1.11"
 STORAGE_MODULE_VERSION = "0.1.0"
 PROJECT_MODULE_VERSION = "0.1.4"
 
@@ -172,6 +173,28 @@ class BaseRuntime:
         point = prepare_power_history_sample(
             json.loads(raw), measurement_id, reading, record_id=record_id, polarity=polarity,
             recorded_at=recorded_at, max_age=max_age, max_skew=max_skew)
+        if point.project_revision != expected_revision:
+            raise ProjectConflictError('Messwert gehört zu einem überholten Projektstand.')
+        return await self.async_append_history((point,), expected_revision=expected_revision)
+
+    async def async_record_ha_history_state(
+        self, measurement_id, *, expected_revision, record_id, entity_id, state, unit,
+        source_id, received_at, recorded_at, max_age, polarity, measured_at=None,
+    ):
+        """Record one explicitly delivered HA state, without querying HA.
+
+        The source adapter performs unit/identity checks and freezes known
+        times before the existing guarded append path waits for ownership.
+        No automatic preparation, subscription or device access is enabled.
+        """
+        self._check_history_revision(expected_revision)
+        raw = self._store.export()['project_json']
+        if raw is None:
+            raise ValueError('A saved project is required for history recording')
+        point = prepare_ha_power_history_sample(
+            json.loads(raw), measurement_id, record_id=record_id, entity_id=entity_id,
+            state=state, unit=unit, source_id=source_id, received_at=received_at,
+            recorded_at=recorded_at, max_age=max_age, polarity=polarity, measured_at=measured_at)
         if point.project_revision != expected_revision:
             raise ProjectConflictError('Messwert gehört zu einem überholten Projektstand.')
         return await self.async_append_history((point,), expected_revision=expected_revision)

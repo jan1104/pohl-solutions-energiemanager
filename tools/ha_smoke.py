@@ -436,6 +436,126 @@ async def runtime_history_lifecycle_checks(hass):
                     await asyncio.gather(*jobs, return_exceptions=True)
 
 
+async def runtime_ha_history_state_checks(hass):
+    """Delivered HA state text is recorded explicitly without accessing HA states."""
+    from datetime import tzinfo
+
+    from custom_components.pohl_solutions_energiemanager.base_runtime import BaseRuntime
+    from custom_components.pohl_solutions_energiemanager.core.history_storage import PowerHistoryStorage
+    from custom_components.pohl_solutions_energiemanager.core.project_v2 import migrate_project_v1_to_v2
+    from custom_components.pohl_solutions_energiemanager.project_store import ProjectConflictError, ProjectStore
+
+    async def expect(error, operation):
+        try:
+            await operation
+        except error:
+            return
+        raise AssertionError(f"Expected {error.__name__}")
+
+    class MutableZone(tzinfo):
+        offset = timedelta(hours=1)
+
+        def utcoffset(self, value):
+            return self.offset
+
+    with tempfile.TemporaryDirectory() as isolated:
+        root = Path(isolated)
+        # StateMachine uses slots: patch its method on the real class, not an instance attribute.
+        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))), patch.object(
+                type(hass.states), "get", side_effect=AssertionError("HA capture fetched an unsupplied state")):
+            store = ProjectStore(hass)
+            await store.async_load()
+            await store.async_ensure_project("Synthetic delivered HA state", "ha-state-fixture")
+            project = migrate_project_v1_to_v2(json.loads(
+                (ROOT / "examples/simple-project.json").read_text(encoding="utf-8")))
+            project["channels"][0].update(unit="W", source={"kind": "ha", "entity_id": "sensor.synthetic_power"})
+            await store.async_import(json.dumps(project), expected_revision=store.revision)
+            runtime = BaseRuntime(store)
+            await runtime.async_start()
+            jobs = []
+            now = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+            query = {"start": now - timedelta(minutes=1), "end": now + timedelta(minutes=1)}
+
+            def record(record_key, **changes):
+                return runtime.async_record_ha_history_state(changes.pop("measurement_id", "grid_primary"), **{
+                    "expected_revision": store.revision, "record_id": record_key,
+                    "entity_id": "sensor.synthetic_power", "state": "2500", "unit": "W",
+                    "source_id": "synthetic:ha-state-grid", "received_at": now, "recorded_at": now,
+                    "max_age": timedelta(seconds=30), "polarity": -1, "measured_at": now, **changes})
+
+            async def points():
+                return await runtime.async_read_history("grid_main", "power_grid",
+                    expected_revision=store.revision, **query)
+
+            try:
+                await expect(ValueError, record("before_prepare"))
+                with patch.object(PowerHistoryStorage, "append_samples", side_effect=AssertionError("Invalid HA state reached worker")):
+                    await runtime._history_lock.acquire()
+                    try:
+                        for invalid in ({"entity_id": "sensor.wrong"}, {"unit": "kW"}, {"state": "unknown"},
+                                        {"state": "unavailable"}, {"recorded_at": now.replace(tzinfo=None)}):
+                            await expect(ValueError, asyncio.wait_for(record("invalid", **invalid), 1))
+                        await expect(ProjectConflictError, asyncio.wait_for(record("stale_revision",
+                            expected_revision="0" * 64), 1))
+                    finally:
+                        runtime._history_lock.release()
+                await runtime.async_prepare_history(expected_revision=store.revision)
+                assert await record("signed") == 1
+                assert await record("zero", state="0") == 1
+                assert await record("unknown_measurement_time", measured_at=None) == 1
+                stale = now - timedelta(seconds=31)
+                assert await record("stale_quality", measured_at=stale) == 1
+                recorded = {point.record_id: point for point in await points()}
+                assert recorded["signed"].power_kw == -2.5 and not recorded["signed"].issues
+                assert recorded["zero"].power_kw == 0 and not recorded["zero"].issues
+                missing = recorded["unknown_measurement_time"]
+                assert missing.power_kw is None and missing.measured_at is None
+                assert missing.received_at == missing.recorded_at == now
+                assert "synthetic:ha-state-grid: missing_time" in missing.issues
+                invalid = recorded["stale_quality"]
+                assert invalid.power_kw is None and invalid.measured_at == stale
+                assert invalid.received_at == invalid.recorded_at == now
+                assert "synthetic:ha-state-grid: stale" in invalid.issues
+                assert await record("signed") == 0
+                assert {point.record_id: point for point in await points()} == recorded
+
+                zone = MutableZone()
+                supplied = datetime(2026, 12, 4, 13, tzinfo=zone)
+                await runtime._history_lock.acquire()
+                try:
+                    pending = asyncio.create_task(record("frozen_ha_times", measured_at=supplied,
+                        received_at=supplied, recorded_at=supplied))
+                    jobs.append(pending)
+                    await asyncio.sleep(0)
+                    zone.offset = timedelta(hours=2)
+                finally:
+                    runtime._history_lock.release()
+                assert await pending == 1
+                fixed = next(point for point in await points() if point.record_id == "frozen_ha_times")
+                assert fixed.measured_at == fixed.received_at == fixed.recorded_at == now
+                assert fixed.measured_at.tzinfo is fixed.received_at.tzinfo is fixed.recorded_at.tzinfo is timezone.utc
+                assert fixed.power_kw == -2.5 and not fixed.issues
+
+                with patch.object(PowerHistoryStorage, "append_samples", side_effect=AssertionError("Obsolete queued HA state ran")):
+                    await runtime._history_lock.acquire()
+                    try:
+                        pending = asyncio.create_task(record("queued_before_edit"))
+                        jobs.append(pending)
+                        await asyncio.sleep(0)
+                        project["name"] = "Synthetic edit while HA state waits"
+                        await store.async_import(json.dumps(project), expected_revision=store.revision)
+                    finally:
+                        runtime._history_lock.release()
+                    await expect(ProjectConflictError, pending)
+                await runtime.async_prepare_history(expected_revision=store.revision)
+                assert "queued_before_edit" not in {point.record_id for point in await points()}
+            finally:
+                try:
+                    await runtime.async_stop()
+                finally:
+                    await asyncio.gather(*jobs, return_exceptions=True)
+
+
 async def runtime_history_record_checks(hass):
     """Record only supplied synthetic readings through the actual HA runtime owner."""
     from dataclasses import replace
@@ -904,6 +1024,7 @@ async def module_history_optin_checks(hass):
                 assert reader.project_id == context.project_id == project["id"]
                 for forbidden in ("async_append_samples", "async_archive_project", "async_prune_samples", "async_prune_history",
                                   "async_record_history_measurement",
+                                  "async_record_ha_history_state",
                                   "initialize", "async_initialize",
                                   "async_put", "storage", "_handle"):
                     assert not hasattr(reader, forbidden)
@@ -2080,6 +2201,7 @@ async def main() -> None:
             await project_history_context_checks(hass)
             await runtime_history_lifecycle_checks(hass)
             await runtime_history_record_checks(hass)
+            await runtime_ha_history_state_checks(hass)
             await runtime_history_prune_checks(hass)
             await module_history_optin_checks(hass)
             await sqlite_migration_checks(hass)
@@ -2287,7 +2409,7 @@ async def main() -> None:
                     assert system["database"]["backend"] == "sqlite" and system["database"]["project_persisted"] is True
                     assert {module["id"] for module in system["modules"]} == {"core", "storage", "project"}
                     assert {module["id"]: module["version"] for module in system["modules"]} == {
-                        "core": "0.1.10", "storage": "0.1.0", "project": "0.1.4"}
+                        "core": "0.1.11", "storage": "0.1.0", "project": "0.1.4"}
                     assert all(module["status"] == "ready" for module in system["modules"])
                     assert DATA_BASE_RUNTIME in hass.data
                     empty = await hass.services.async_call(DOMAIN, "project_status", {}, blocking=True, return_response=True)
