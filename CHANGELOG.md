@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Gelieferte Rohleistungswerte rein für die Historie vorbereiten: Projekt-/Messstellenzuordnung und Archivrevision ableiten, vorhandene Einheiten-/Skalierungs-/Polaritätslogik einmal anwenden und Zeit-/Qualitätsprobleme erhalten. Kein Abruf, Archivieren, Speichern oder automatisches Sammeln; Werte bleiben Punktmessungen.
+
 - Grundmodul 0.1.9 bindet begrenzte Historienwartung an vorbereiteten Projektstand, erwartete Revision und Runtime-Lebensdauer. Stichtag vor Lock fixieren; Stop wartet angenommene Löschungen ab und sperrt wartende neue Jobs. Überholte Rückgaben nehmen bestätigte Löschungen nicht zurück; keine automatische Wiederholung, Aufbewahrungsdauer oder Fachmodul-/Bedienfreigabe.
 
 - Ausdrückliche Historienwartung im projektgebundenen asynchronen Kernzugang ergänzt: Scope/Limit und UTC-Stichtag vor der Warteschlange prüfen, eine begrenzte Charge über den gemeinsamen Executor ausführen und angenommene Arbeit auch bei wiederholtem Abbruch abwarten. Erneute Löschaufrufe können weitere Chargen entfernen; keine automatische Wiederholung, Runtime-/Modulfreigabe oder Aufbewahrungspolitik.
