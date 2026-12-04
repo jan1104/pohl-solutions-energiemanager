@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta
 import re
 
+from ..core.history import PowerHistorySample, _utc
+from ..core.history_capture import _sample_from_bound
 from ..core.measurement_binding import BoundPowerMeasurement, RawPowerReading, bind_power_measurement
 from ..core.metering import _finite_number
 from ..core.project_v2 import validate_project_document
@@ -42,3 +44,24 @@ def bind_ha_power_state(
     return bind_power_measurement(
         snapshot, measurement_id, RawPowerReading(source_id, decoded, measured_at, received_at),
         polarity=polarity, now=now, max_age=max_age, max_skew=timedelta(0))
+
+
+def prepare_ha_power_history_sample(
+    project: dict, measurement_id: str, *, record_id: str, entity_id: str,
+    state: str, unit: str, source_id: str, received_at: datetime,
+    recorded_at: datetime, max_age: timedelta, polarity: int,
+    measured_at: datetime | None = None,
+) -> PowerHistorySample:
+    """Prepare one delivered HA state for explicit history append, without I/O.
+
+    Entity, unit and numeric-state checks are those of the existing HA binder.
+    Trusted measurement time is supplied separately; HA update time is never
+    inferred. No state fetch, archive, database write or subscription occurs.
+    """
+    snapshot = validate_project_document(project)
+    recorded_at = _utc(recorded_at)
+    bound = bind_ha_power_state(
+        snapshot, measurement_id, entity_id=entity_id, state=state, unit=unit,
+        source_id=source_id, received_at=received_at, now=recorded_at,
+        max_age=max_age, polarity=polarity, measured_at=measured_at)
+    return _sample_from_bound(snapshot, bound, record_id=record_id, recorded_at=recorded_at)

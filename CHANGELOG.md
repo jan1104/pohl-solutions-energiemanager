@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Gelieferte HA-Leistungszustände rein für die Historie vorbereiten: vorhandene Entitäts-/Einheiten-/Zustandsprüfung nutzen und bereits normalisierte kW ohne zweite Umrechnung übernehmen. Zeitqualität und Projektarchiv-SHA bleiben erhalten. Kein Zustandsabruf, Abonnement, Runtime-Aufruf oder Datenbankschreiben.
+
 - Grundmodul 0.1.10 übernimmt ausdrücklich gelieferte Rohmessungen über den vorhandenen Projektbinder und geschützten Historien-Append. Zuordnung, SHA und Zeitqualität vor dem Lock fixieren; Projektwechsel und Stop sperren wartende neue Writes. Keine automatische Vorbereitung, Zustandsabfrage, Erfassung oder Fachmodul-Schreibfreigabe.
 
 - Gelieferte Rohleistungswerte rein für die Historie vorbereiten: Projekt-/Messstellenzuordnung und Archivrevision ableiten, vorhandene Einheiten-/Skalierungs-/Polaritätslogik einmal anwenden und Zeit-/Qualitätsprobleme erhalten. Kein Abruf, Archivieren, Speichern oder automatisches Sammeln; Werte bleiben Punktmessungen.

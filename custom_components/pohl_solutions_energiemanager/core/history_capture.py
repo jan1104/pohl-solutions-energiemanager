@@ -8,6 +8,20 @@ from .project_v2 import validate_project_document
 from .storage import _encode
 
 
+def _sample_from_bound(snapshot, bound, *, record_id, recorded_at):
+    """Internal handoff from a binder invoked on this validated snapshot.
+
+    Bound values are already AC kW. Do not feed them through the raw binder or
+    treat this helper as a validator for arbitrary caller-constructed bindings.
+    """
+    revision = sha256(_encode(snapshot).encode('utf-8')).hexdigest()
+    return PowerHistorySample(
+        record_id, snapshot['id'], bound.value.grid_id, bound.measurement_id,
+        bound.channel_id, bound.value.sources[0], revision, recorded_at,
+        bound.value.oldest_measurement, bound.received_at, bound.value.power_kw,
+        bound.value.issues)
+
+
 def prepare_power_history_sample(project, measurement_id, reading, *, record_id,
                                  polarity, recorded_at, max_age, max_skew) -> PowerHistorySample:
     """Use the normal channel binder and derive scope/revision from its project.
@@ -21,12 +35,7 @@ def prepare_power_history_sample(project, measurement_id, reading, *, record_id,
     if reading is not None and not isinstance(reading, RawPowerReading):
         raise ValueError('A supplied raw power reading or None is required')
     snapshot = validate_project_document(project)
-    revision = sha256(_encode(snapshot).encode('utf-8')).hexdigest()
     recorded_at = _utc(recorded_at)
     bound = bind_power_measurement(snapshot, measurement_id, reading, polarity=polarity,
                                    now=recorded_at, max_age=max_age, max_skew=max_skew)
-    return PowerHistorySample(
-        record_id, snapshot['id'], bound.value.grid_id, bound.measurement_id,
-        bound.channel_id, bound.value.sources[0], revision, recorded_at,
-        bound.value.oldest_measurement, bound.received_at, bound.value.power_kw,
-        bound.value.issues)
+    return _sample_from_bound(snapshot, bound, record_id=record_id, recorded_at=recorded_at)
