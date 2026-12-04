@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Grundmodul 0.1.10 übernimmt ausdrücklich gelieferte Rohmessungen über den vorhandenen Projektbinder und geschützten Historien-Append. Zuordnung, SHA und Zeitqualität vor dem Lock fixieren; Projektwechsel und Stop sperren wartende neue Writes. Keine automatische Vorbereitung, Zustandsabfrage, Erfassung oder Fachmodul-Schreibfreigabe.
+
 - Gelieferte Rohleistungswerte rein für die Historie vorbereiten: Projekt-/Messstellenzuordnung und Archivrevision ableiten, vorhandene Einheiten-/Skalierungs-/Polaritätslogik einmal anwenden und Zeit-/Qualitätsprobleme erhalten. Kein Abruf, Archivieren, Speichern oder automatisches Sammeln; Werte bleiben Punktmessungen.
 
 - Grundmodul 0.1.9 bindet begrenzte Historienwartung an vorbereiteten Projektstand, erwartete Revision und Runtime-Lebensdauer. Stichtag vor Lock fixieren; Stop wartet angenommene Löschungen ab und sperrt wartende neue Jobs. Überholte Rückgaben nehmen bestätigte Löschungen nicht zurück; keine automatische Wiederholung, Aufbewahrungsdauer oder Fachmodul-/Bedienfreigabe.

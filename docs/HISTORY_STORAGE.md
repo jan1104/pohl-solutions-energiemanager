@@ -81,7 +81,7 @@ Laden, Import, Status und normale Integrationseinrichtung rufen diese Methode ni
 
 ## Runtime-Bindung und Stop
 
-Grundmodul 0.1.7 führte vier ausdrückliche interne Methoden ein; seit 0.1.9 ergänzt eine fünfte die begrenzte Wartung:
+Grundmodul 0.1.7 führte vier ausdrückliche interne Methoden ein; 0.1.9 ergänzt begrenzte Wartung, 0.1.10 die Übernahme gelieferter Rohmessungen:
 
 | Methode | Verhalten |
 | --- | --- |
@@ -90,6 +90,7 @@ Grundmodul 0.1.7 führte vier ausdrückliche interne Methoden ein; seit 0.1.9 er
 | `async_read_history(grid_id, channel_id, expected_revision=..., start=..., end=..., ...)` | Begrenzte Seite im aktuellen Projekt lesen; die Punkte können verschiedene historische Konfigurationsrevisionen besitzen. |
 | `async_get_history_project(project_revision, expected_revision=...)` | Ausdrücklich bezeichnete historische Konfiguration desselben vorbereiteten Projekts abrufen. |
 | `async_prune_history(grid_id, channel_id, expected_revision=..., before=..., limit=256)` | Genau eine begrenzte Charge vor einem ausdrücklich genannten UTC-Stichtag entfernen. Kein automatischer Ablauf. |
+| `async_record_history_measurement(measurement_id, reading, expected_revision=..., record_id=..., polarity=..., recorded_at=..., max_age=..., max_skew=...)` | Eine ausdrücklich gelieferte dekodierte Rohmessung mit dem aktuellen Projekt binden und über denselben Append-Pfad speichern. |
 
 Jeder Aufruf verlangt eine geladene Runtime und die aktuelle lokale Projekt-SHA. Vor dem ersten Lesen/Schreiben ist die Vorbereitung ausdrücklich aufzurufen. Nach Projektänderung oder -wechsel ist erneut vorzubereiten; ein alter Cache wird nicht still umgeleitet. Batch-/Anfrageeingaben werden schon vor dem Warten auf den Historienlock geprüft und eingefroren beziehungsweise nach UTC normalisiert.
 
@@ -100,6 +101,8 @@ Historienoperationen und Vorbereitung laufen über einen gemeinsamen Runtime-Loc
 Runtime-Start, Status, Import und normale Einrichtung bereiten keine Historie vor. Die direkte Kern-/Projektbesitzer-API bleibt für vertrauenswürdigen Code verfügbar und ist keine Sicherheitsgrenze innerhalb desselben Pythonprozesses. Diese Runtime-Schnittstelle fügt noch keinen Messsammler, Gerätezugriff oder automatischen Fachmodulzugang hinzu.
 
 Die Wartung verwendet denselben Historienlock, Projekt-/Revisionsschutz und Stop-Drain wie Lesen und Schreiben. Ihr Stichtag wird bereits vor dem Lock nach UTC fixiert; eine wartende Anfrage darf nach Projektwechsel oder Stop keinen neuen Worker starten. Änderungen während einer bereits angenommenen Löschung können die Ergebnisrückgabe mit `ProjectConflictError` verwerfen, obwohl die Charge im ursprünglichen Projekt bereits gelöscht wurde. Abbruch kann ebenso nach Commit gemeldet werden. In beiden Fällen den verbleibenden Bereich ausdrücklich nachlesen: Ein erneuter Prune kann die nächste Charge entfernen und wird niemals automatisch wiederholt. Es gibt keine Rücknahme bestätigter Löschungen, Benutzer-/WebSocket-Schnittstelle, Fachmodulfreigabe oder vorgegebene Aufbewahrungsdauer.
+
+Die Rohmessungsübernahme lädt ausschließlich den bereits im Projektbesitzer vorhandenen Export. Sie verwendet `prepare_power_history_sample` und prüft dessen abgeleitete SHA gegen die erwartete lokale Revision, bevor sie den bestehenden `async_append_history`-Pfad aufruft. Projektbindung, Messwertqualität und bekannte Zeitstempel sind vor dem Warten auf den Historienlock eingefroren. Skalierung, Einheit und Polarität werden nicht erneut angewendet. Die Historie muss vorher ausdrücklich vorbereitet sein; der Aufruf archiviert nicht automatisch und holt keine Geräte-/HA-Zustände ab. Ungültige Qualitätsereignisse werden als `None` mit Originalzeiten gespeichert, nicht als Null. Ein Projektwechsel beim Warten verhindert neue Worker-Arbeit; Änderungen während angenommener Arbeit verwerfen die Rückgabe, können aber den Datensatz im alten Projekt bereits gespeichert haben. Stop und Abbruch warten wie beim normalen Append auf angenommene Arbeit. Identische Eingaben unter derselben stabilen Kennung sind idempotent; geänderte Erfassungszeit oder Qualität unter derselben Kennung führen zum Konflikt. Es gibt keine automatische Wiederholung, Fachmodul-Schreibfreigabe oder öffentliche Serviceschnittstelle.
 
 ## Historie einem Fachmodul nur lesend zuteilen
 
