@@ -1935,7 +1935,7 @@ async def sqlite_project_version_checks(hass):
 
 
 async def websocket_history_read_checks(hass, admin_ws, non_admin_ws):
-    """Use actual admin WS dispatch and a synthetic, explicitly prepared SQLite history."""
+    """Separate explicit admin preparation from read-only, synthetic history pages."""
     from dataclasses import fields
 
     from custom_components.pohl_solutions_energiemanager.base_runtime import BaseRuntime, DATA_BASE_RUNTIME
@@ -1946,17 +1946,23 @@ async def websocket_history_read_checks(hass, admin_ws, non_admin_ws):
     from custom_components.pohl_solutions_energiemanager.project_store import DATA_PROJECT_STORE, ProjectStore
 
     command = "pohl_energy/history/read"
+    prepare_command = "pohl_energy/history/prepare"
     now = datetime(2026, 12, 5, 12, tzinfo=timezone.utc)
     args = {"expected_revision": "0" * 64, "grid_id": "grid_main", "channel_id": "power_grid",
             "start": now.isoformat(), "end": (now + timedelta(seconds=2)).isoformat()}
     missing = await admin_ws(command, **args)
+    assert missing["error"]["code"] == "not_loaded", missing
+    missing = await admin_ws(prepare_command, expected_revision=args["expected_revision"])
     assert missing["error"]["code"] == "not_loaded", missing
     sentinel = object()
     keys = (DOMAIN, DATA_PROJECT_STORE, DATA_BASE_RUNTIME)
     previous = {key: hass.data.get(key, sentinel) for key in keys}
     with tempfile.TemporaryDirectory() as isolated:
         root = Path(isolated)
-        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))):
+        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))), patch.object(
+                type(hass.states), "get", side_effect=AssertionError("History WS fetched HA state")), patch(
+                "custom_components.pohl_solutions_energiemanager.base_runtime.ReadOnlyConnectionManager",
+                side_effect=AssertionError("History WS constructed a device connection manager")):
             store = ProjectStore(hass)
             await store.async_load()
             await store.async_ensure_project("Synthetic websocket history", "ws-history-fixture")
@@ -1976,16 +1982,49 @@ async def websocket_history_read_checks(hass, admin_ws, non_admin_ws):
                     return connection.execute(
                         "SELECT name FROM sqlite_master WHERE name LIKE 'power_history_%'").fetchall() == []
 
+            def prepared_database():
+                with sqlite3.connect(store._repository.path) as connection:
+                    marker = connection.execute("SELECT singleton,schema_version FROM power_history_meta").fetchall()
+                    archives = [(project_id, revision, json.loads(body)) for project_id, revision, body in connection.execute(
+                        "SELECT project_id,project_revision,body FROM power_history_revisions")]
+                    count = connection.execute("SELECT COUNT(*) FROM power_history_samples").fetchone()[0]
+                return marker, archives, count
+
             try:
                 with patch.object(runtime, "async_read_history", new=AsyncMock(
                         side_effect=AssertionError("Non-admin entered history runtime"))):
                     denied = await non_admin_ws(command, **args)
                     assert denied["error"]["code"] == "unauthorized", denied
+                with patch.object(runtime, "async_prepare_history", new=AsyncMock(
+                        side_effect=AssertionError("Non-admin entered history preparation"))):
+                    denied = await non_admin_ws(prepare_command, expected_revision=store.revision)
+                    assert denied["error"]["code"] == "unauthorized", denied
+                assert await hass.async_add_executor_job(no_history_schema)
+                stale = await admin_ws(prepare_command, expected_revision="0" * 64)
+                assert stale["error"]["code"] == "conflict", stale
                 assert await hass.async_add_executor_job(no_history_schema)
                 unprepared = await admin_ws(command, **args)
                 assert unprepared["error"]["code"] == "invalid_history_request", unprepared
                 assert await hass.async_add_executor_job(no_history_schema)
-                await runtime.async_prepare_history(expected_revision=store.revision)
+                for failure in (OSError("synthetic secret prepare path"), sqlite3.OperationalError("synthetic secret prepare SQL")):
+                    with patch.object(runtime, "async_prepare_history", new=AsyncMock(side_effect=failure)):
+                        failed = await admin_ws(prepare_command, expected_revision=store.revision)
+                        assert failed["error"]["code"] == "storage_error", failed
+                        assert "synthetic secret" not in json.dumps(failed)
+                assert await hass.async_add_executor_job(no_history_schema)
+                prepared = await admin_ws(prepare_command, expected_revision=store.revision)
+                assert prepared["success"] and prepared["result"] == {
+                    "project_id": project["id"], "revision": store.revision}, prepared
+                expected_database = ([(1, 1)], [(project["id"], store.revision, project)], 0)
+                assert await hass.async_add_executor_job(prepared_database) == expected_database
+                empty = await admin_ws(command, **args)
+                assert empty["success"] and empty["result"] == {
+                    "schema_version": 1, "project_id": project["id"], "revision": store.revision,
+                    "unit": "kW", "time_basis": "recorded_at", "samples": [], "next_after": None}, empty
+                repeated = await admin_ws(prepare_command, expected_revision=store.revision)
+                assert repeated["success"] and repeated["result"] == prepared["result"], repeated
+                assert await hass.async_add_executor_job(prepared_database) == expected_database
+                assert store.snapshot() == before
                 samples = tuple(PowerHistorySample(
                     record_id, project["id"], "grid_main", "grid_primary", "power_grid", "synthetic:ws-source",
                     store.revision, now, None, now, None, ("source_unconfigured",))
@@ -2033,6 +2072,8 @@ async def websocket_history_read_checks(hass, admin_ws, non_admin_ws):
                 assert store.snapshot() == before
                 hass.data.pop(DATA_BASE_RUNTIME)
                 unloaded = await admin_ws(command, **args)
+                assert unloaded["error"]["code"] == "not_loaded", unloaded
+                unloaded = await admin_ws(prepare_command, expected_revision=store.revision)
                 assert unloaded["error"]["code"] == "not_loaded", unloaded
             finally:
                 try:

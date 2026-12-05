@@ -36,6 +36,7 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_simulate_measurement)
         websocket_api.async_register_command(hass, ws_system_get)
         websocket_api.async_register_command(hass, ws_history_read)
+        websocket_api.async_register_command(hass, ws_history_prepare)
         hass.data[DATA_WEBSOCKETS] = True
     if not hass.data.get(DATA_PANEL):
         previous = hass.data.get(frontend.DATA_PANELS, {}).get(PANEL_URL)
@@ -92,6 +93,37 @@ async def ws_system_get(hass, connection, msg):
             connection.send_error(msg["id"], "not_loaded", "Das Grundmodul ist nicht geladen.")
             return
         connection.send_result(msg["id"], await runtime.async_system_status())
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "pohl_energy/history/prepare",
+    vol.Required("expected_revision"): vol.Match(r"[0-9a-f]{64}\Z"),
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_history_prepare(hass, connection, msg):
+    """Explicitly install/check history and archive this project, never devices."""
+    async with hass.data.setdefault(f"{DOMAIN}_setup_lock", asyncio.Lock()):
+        store = _loaded_store(hass, connection, msg["id"])
+        if store is None:
+            return
+        runtime = hass.data.get(DATA_BASE_RUNTIME)
+        if runtime is None:
+            connection.send_error(msg["id"], "not_loaded", "Das Grundmodul ist nicht geladen.")
+            return
+        try:
+            result = await runtime.async_prepare_history(expected_revision=msg["expected_revision"])
+        except ProjectConflictError:
+            connection.send_error(msg["id"], "conflict", "Projektstand vor der Historienvorbereitung aktualisieren.")
+        except ValueError:
+            connection.send_error(msg["id"], "invalid_history_request",
+                                  "Historie konnte für den gespeicherten Projektstand nicht vorbereitet werden.")
+        except (OSError, sqlite3.Error):
+            connection.send_error(msg["id"], "storage_error", "Historie konnte nicht vorbereitet werden.")
+        except RuntimeError:
+            connection.send_error(msg["id"], "not_loaded", "Das Grundmodul ist nicht geladen.")
+        else:
+            connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({

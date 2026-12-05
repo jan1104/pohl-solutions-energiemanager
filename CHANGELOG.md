@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Historienablage über einen separaten Administrator-Befehl ausdrücklich vorbereiten: aktuelle Projekt-SHA prüfen, gemeinsame Speicherkomponente installieren/prüfen und den Projektstand archivieren. Wiederholung ist möglich; Teilcommits bei Fehler/Abbruch bleiben nachvollziehbar. Lesen, Setup und Import bereiten weiterhin nichts automatisch vor; keine Erfassung, Zustandsabfrage oder Geräteverbindung.
+
 - Administratoren können eine begrenzte Historienseite über `pohl_energy/history/read` lesen: aktuelle Projekt-SHA, expliziter Zeitbereich und Kanal, UTC-Zeiten, Qualitätsprobleme und Fortsetzungscursor. Keine automatische Vorbereitung, Speicherung oder Geräteabfrage; ohne vorbereitete Historie bleibt der Zugriff ausdrücklich nicht verfügbar. Bedienansicht folgt getrennt.
 
 - Gelieferte MQTT-Nachrichten rein für Historie vorbereiten: bestehende Verbindungs-/Topic-/Payloadprüfung nutzen und normierte kW einmal übernehmen. Route und Retained-Angabe im unveränderlichen Übergabeergebnis erhalten; kein Brokerzugriff, Runtime-Write oder neues Speicherschema. Sample-Append persistiert weiterhin nur den Punkt, keine zusätzlichen Zustellmetadaten.
