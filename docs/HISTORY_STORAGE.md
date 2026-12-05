@@ -121,6 +121,16 @@ Die Callback-Verbindung läuft durch die vorhandenen Runtime-Methoden. Vor jedem
 
 Dies ist eine ausdrückliche interne Zuteilung an vertrauenswürdigen Pythoncode, keine Installation von Modulcode oder Sicherheitsgrenze im selben Prozess. Eine normale Bedienoberfläche, automatische Erfassung und Schreibfreigabe für Fachmodule entstehen dadurch nicht.
 
+## Begrenzter lesender WebSocket-Zugang
+
+`pohl_energy/history/read` ist ein Administrator-Befehl für die spätere Historienansicht. Er verlangt `expected_revision`, `grid_id`, `channel_id`, `start` und `end` als ISO-Zeitpunkte mit Zeitzone. Optional sind `limit` (1–256, Standard 256) und `after: {recorded_at, record_id}` als exklusiver Fortsetzungscursor. Die bestehenden Grenzen bleiben erhalten: Bereich `[start, end)` nach Aufzeichnungszeit, höchstens 31 verstrichene Tage, sortiert nach Aufzeichnungszeit und Datensatzkennung. Keine Systemuhr oder aktuellen Grenzzeiten werden eingesetzt.
+
+Der Befehl verwendet ausschließlich `BaseRuntime.async_read_history` unter dem vorhandenen Setup-Lock. Die Historie muss bereits ausdrücklich durch vertrauenswürdigen Anwendungscode vorbereitet sein. **Der Leseaufruf installiert kein Schema, archiviert kein Projekt und aktiviert keine Erfassung.** Ohne Vorbereitung wird eine Fehlermeldung geliefert; es gibt dafür noch keine normale Bedienfunktion. Unload kann den verwendeten Besitzer während der Anfrage nicht austauschen. Revisions- und Stop-Schutz der Runtime gelten weiterhin. Nichtadministratoren erhalten keinen Zugriff.
+
+Das Antwortformat mit `schema_version: 1` enthält `project_id`, die aktuelle `revision`, `unit: "kW"`, `time_basis: "recorded_at"` und `samples`. Jeder Punkt enthält alle Felder des Historienvertrags; bekannte Zeiten sind UTC-ISO-Text mit sechs Nachkommastellen, unbekannte Zeiten und ungültige Leistung bleiben JSON-`null`. `issues` ist eine Liste. Die historische `project_revision` jedes Punktes bleibt von der aktuellen Antwortrevision unterscheidbar. Es gibt keine Lückenfüllung, Mittelwertbildung oder Zusicherung aktueller Messfrische.
+
+Bei voller Seite enthält `next_after` den letzten Cursor, sonst `null`. Ein Cursor ist nur eine Fortsetzungsmöglichkeit, kein Nachweis weiterer Punkte; die nächste Seite kann leer sein. Jede Seite ist ein eigener konsistenter Lesestand. Fehler sind begrenzt und ohne Datenbank-/Payloadinhalte: `not_loaded`, `conflict`, `invalid_history_request` (einschließlich fehlender Vorbereitung oder abgewiesener Daten) beziehungsweise `storage_error`. Die vorhandenen WebSocket-Schemafehler bleiben `invalid_format`. Es werden weder Schreib-/Lösch- noch Vorbereitungsbefehle ergänzt. Eine deutsche Diagrammansicht bleibt der nächste Schritt.
+
 ## Atomare Installation und Wiederholung
 
 Der vorhandene Speicherbesitzer beginnt `BEGIN IMMEDIATE` und prüft die globale Datenbankkennung/-version, bevor Historienobjekte untersucht werden. Tabellen, Index, Versionszeile und abschließende Prüfung liegen in derselben Transaktion. Es wird kein `executescript` mit implizitem Commit verwendet. Bei einem Fehler werden alle neuen Objekte und Metadaten zurückgerollt; bestehende Konfigurationsdokumente bleiben erhalten.

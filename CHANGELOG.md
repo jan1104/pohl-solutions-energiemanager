@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Administratoren können eine begrenzte Historienseite über `pohl_energy/history/read` lesen: aktuelle Projekt-SHA, expliziter Zeitbereich und Kanal, UTC-Zeiten, Qualitätsprobleme und Fortsetzungscursor. Keine automatische Vorbereitung, Speicherung oder Geräteabfrage; ohne vorbereitete Historie bleibt der Zugriff ausdrücklich nicht verfügbar. Bedienansicht folgt getrennt.
+
 - Gelieferte MQTT-Nachrichten rein für Historie vorbereiten: bestehende Verbindungs-/Topic-/Payloadprüfung nutzen und normierte kW einmal übernehmen. Route und Retained-Angabe im unveränderlichen Übergabeergebnis erhalten; kein Brokerzugriff, Runtime-Write oder neues Speicherschema. Sample-Append persistiert weiterhin nur den Punkt, keine zusätzlichen Zustellmetadaten.
 
 - Grundmodul 0.1.11 übernimmt ausdrücklich gelieferte HA-Leistungszustände über Entitäts-/Einheitenprüfung und vorhandenen geschützten Historien-Append. Bereits normalisierte kW und Zeiten vor dem Lock fixieren; keine zweite Umrechnung, Zustandsabfrage, automatische Vorbereitung oder Entitätsüberwachung.

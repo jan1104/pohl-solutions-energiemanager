@@ -1934,6 +1934,117 @@ async def sqlite_project_version_checks(hass):
             assert legacy.read_bytes() == raw
 
 
+async def websocket_history_read_checks(hass, admin_ws, non_admin_ws):
+    """Use actual admin WS dispatch and a synthetic, explicitly prepared SQLite history."""
+    from dataclasses import fields
+
+    from custom_components.pohl_solutions_energiemanager.base_runtime import BaseRuntime, DATA_BASE_RUNTIME
+    from custom_components.pohl_solutions_energiemanager.const import DOMAIN
+    from custom_components.pohl_solutions_energiemanager.core.history import PowerHistorySample
+    from custom_components.pohl_solutions_energiemanager.core.history_storage import PowerHistoryStorage
+    from custom_components.pohl_solutions_energiemanager.core.project_v2 import migrate_project_v1_to_v2
+    from custom_components.pohl_solutions_energiemanager.project_store import DATA_PROJECT_STORE, ProjectStore
+
+    command = "pohl_energy/history/read"
+    now = datetime(2026, 12, 5, 12, tzinfo=timezone.utc)
+    args = {"expected_revision": "0" * 64, "grid_id": "grid_main", "channel_id": "power_grid",
+            "start": now.isoformat(), "end": (now + timedelta(seconds=2)).isoformat()}
+    missing = await admin_ws(command, **args)
+    assert missing["error"]["code"] == "not_loaded", missing
+    sentinel = object()
+    keys = (DOMAIN, DATA_PROJECT_STORE, DATA_BASE_RUNTIME)
+    previous = {key: hass.data.get(key, sentinel) for key in keys}
+    with tempfile.TemporaryDirectory() as isolated:
+        root = Path(isolated)
+        with patch.object(hass.config, "path", side_effect=lambda *parts: str(root.joinpath(*parts))):
+            store = ProjectStore(hass)
+            await store.async_load()
+            await store.async_ensure_project("Synthetic websocket history", "ws-history-fixture")
+            project = migrate_project_v1_to_v2(json.loads(
+                (ROOT / "examples/simple-project.json").read_text(encoding="utf-8")))
+            await store.async_import(json.dumps(project), expected_revision=store.revision)
+            runtime = BaseRuntime(store)
+            await runtime.async_start()
+            hass.data[DOMAIN] = {"synthetic_history_entry": object()}
+            hass.data[DATA_PROJECT_STORE] = store
+            hass.data[DATA_BASE_RUNTIME] = runtime
+            args["expected_revision"] = store.revision
+            before = store.snapshot()
+
+            def no_history_schema():
+                with sqlite3.connect(store._repository.path) as connection:
+                    return connection.execute(
+                        "SELECT name FROM sqlite_master WHERE name LIKE 'power_history_%'").fetchall() == []
+
+            try:
+                with patch.object(runtime, "async_read_history", new=AsyncMock(
+                        side_effect=AssertionError("Non-admin entered history runtime"))):
+                    denied = await non_admin_ws(command, **args)
+                    assert denied["error"]["code"] == "unauthorized", denied
+                assert await hass.async_add_executor_job(no_history_schema)
+                unprepared = await admin_ws(command, **args)
+                assert unprepared["error"]["code"] == "invalid_history_request", unprepared
+                assert await hass.async_add_executor_job(no_history_schema)
+                await runtime.async_prepare_history(expected_revision=store.revision)
+                samples = tuple(PowerHistorySample(
+                    record_id, project["id"], "grid_main", "grid_primary", "power_grid", "synthetic:ws-source",
+                    store.revision, now, None, now, None, ("source_unconfigured",))
+                    for record_id in ("quality_a", "quality_b"))
+                await runtime.async_append_history(samples, expected_revision=store.revision)
+
+                def serialized(sample):
+                    values = {field.name: getattr(sample, field.name) for field in fields(sample)}
+                    for key in ("recorded_at", "measured_at", "received_at"):
+                        values[key] = values[key].isoformat(timespec="microseconds") if values[key] is not None else None
+                    values["issues"] = list(sample.issues)
+                    return values
+
+                first = await admin_ws(command, **args, limit=1)
+                assert first["success"], first
+                page = first["result"]
+                assert page == {"schema_version": 1, "project_id": project["id"], "revision": store.revision,
+                    "unit": "kW", "time_basis": "recorded_at", "samples": [serialized(samples[0])],
+                    "next_after": {"recorded_at": now.isoformat(timespec="microseconds"), "record_id": "quality_a"}}
+                second = await admin_ws(command, **args, limit=1, after=page["next_after"])
+                assert second["success"] and second["result"]["samples"] == [serialized(samples[1])], second
+                last = await admin_ws(command, **args, limit=1, after=second["result"]["next_after"])
+                assert last["success"] and last["result"]["samples"] == [] and last["result"]["next_after"] is None, last
+                complete = await admin_ws(command, **args)
+                assert complete["success"] and complete["result"]["samples"] == [serialized(p) for p in samples], complete
+                assert complete["result"]["next_after"] is None
+                with patch.object(PowerHistoryStorage, "read_samples", side_effect=AssertionError("Invalid request reached SQL")):
+                    for change in ({"start": now.replace(tzinfo=None).isoformat()},
+                                   {"limit": True},
+                                   {"end": args["start"]}, {"end": (now + timedelta(days=32)).isoformat()},
+                                   {"after": {"recorded_at": now.replace(tzinfo=None).isoformat(), "record_id": "quality_a"}},
+                                   {"after": {"recorded_at": (now - timedelta(seconds=1)).isoformat(), "record_id": "quality_a"}}):
+                        invalid = await admin_ws(command, **{**args, **change})
+                        assert invalid["error"]["code"] == "invalid_history_request", invalid
+                    for change in ({"grid_id": "../other"}, {"after": {"recorded_at": args["start"]}}):
+                        invalid = await admin_ws(command, **{**args, **change})
+                        assert invalid["error"]["code"] == "invalid_format", invalid
+                    conflict = await admin_ws(command, **{**args, "expected_revision": "0" * 64})
+                    assert conflict["error"]["code"] == "conflict", conflict
+                for failure in (OSError("synthetic secret path"), sqlite3.OperationalError("synthetic secret SQL")):
+                    with patch.object(PowerHistoryStorage, "read_samples", side_effect=failure):
+                        failed = await admin_ws(command, **args)
+                        assert failed["error"]["code"] == "storage_error", failed
+                        assert "synthetic secret" not in json.dumps(failed)
+                assert store.snapshot() == before
+                hass.data.pop(DATA_BASE_RUNTIME)
+                unloaded = await admin_ws(command, **args)
+                assert unloaded["error"]["code"] == "not_loaded", unloaded
+            finally:
+                try:
+                    await runtime.async_stop()
+                finally:
+                    for key, value in previous.items():
+                        if value is sentinel:
+                            hass.data.pop(key, None)
+                        else:
+                            hass.data[key] = value
+
+
 async def websocket_project_migration_checks(hass, admin_ws, non_admin_ws, original):
     from custom_components.pohl_solutions_energiemanager.const import DOMAIN
     from custom_components.pohl_solutions_energiemanager.core.storage import SQLiteStorage
@@ -2336,6 +2447,7 @@ async def main() -> None:
                 assert not hass.services.has_service(DOMAIN, "import_project")
                 admin_ws = await ws_client(admin)
                 non_admin_ws = await ws_client(non_admin)
+                await websocket_history_read_checks(hass, admin_ws, non_admin_ws)
                 before_loaded = await admin_ws("pohl_energy/project/get")
                 assert before_loaded["error"]["code"] == "not_loaded"
                 frontend.async_remove_panel(hass, PANEL_URL)

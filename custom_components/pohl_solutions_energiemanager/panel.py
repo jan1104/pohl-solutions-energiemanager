@@ -1,7 +1,9 @@
 """Native HA sidebar panel and admin-only project configuration WebSockets."""
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
+import sqlite3
 
 import voluptuous as vol
 from homeassistant.components import frontend, panel_custom, websocket_api
@@ -33,6 +35,7 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
         websocket_api.async_register_command(hass, ws_project_migrate)
         websocket_api.async_register_command(hass, ws_simulate_measurement)
         websocket_api.async_register_command(hass, ws_system_get)
+        websocket_api.async_register_command(hass, ws_history_read)
         hass.data[DATA_WEBSOCKETS] = True
     if not hass.data.get(DATA_PANEL):
         previous = hass.data.get(frontend.DATA_PANELS, {}).get(PANEL_URL)
@@ -89,6 +92,66 @@ async def ws_system_get(hass, connection, msg):
             connection.send_error(msg["id"], "not_loaded", "Das Grundmodul ist nicht geladen.")
             return
         connection.send_result(msg["id"], await runtime.async_system_status())
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "pohl_energy/history/read",
+    vol.Required("expected_revision"): vol.Match(r"[0-9a-f]{64}\Z"),
+    vol.Required("grid_id"): vol.Match(r"[A-Za-z0-9_.-]{1,128}\Z"),
+    vol.Required("channel_id"): vol.Match(r"[A-Za-z0-9_.-]{1,128}\Z"),
+    vol.Required("start"): vol.All(str, vol.Length(min=1, max=64)),
+    vol.Required("end"): vol.All(str, vol.Length(min=1, max=64)),
+    vol.Optional("limit", default=256): int,
+    vol.Optional("after"): {
+        vol.Required("recorded_at"): vol.All(str, vol.Length(min=1, max=64)),
+        vol.Required("record_id"): vol.Match(r"[A-Za-z0-9_.-]{1,128}\Z"),
+    },
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_history_read(hass, connection, msg):
+    """Read one prepared history page; never install, capture or open devices."""
+    async with hass.data.setdefault(f"{DOMAIN}_setup_lock", asyncio.Lock()):
+        store = _loaded_store(hass, connection, msg["id"])
+        if store is None:
+            return
+        runtime = hass.data.get(DATA_BASE_RUNTIME)
+        if runtime is None:
+            connection.send_error(msg["id"], "not_loaded", "Das Grundmodul ist nicht geladen.")
+            return
+        try:
+            cursor = msg.get("after")
+            after = (datetime.fromisoformat(cursor["recorded_at"]), cursor["record_id"]) if cursor else None
+            samples = await runtime.async_read_history(
+                msg["grid_id"], msg["channel_id"], expected_revision=msg["expected_revision"],
+                start=datetime.fromisoformat(msg["start"]), end=datetime.fromisoformat(msg["end"]),
+                limit=msg["limit"], after=after)
+        except ProjectConflictError:
+            connection.send_error(msg["id"], "conflict", "Projektstand vor der Historienabfrage aktualisieren.")
+        except ValueError:
+            connection.send_error(msg["id"], "invalid_history_request",
+                                  "Historie muss vorbereitet und die Anfrage mit gültigen Daten vereinbar sein.")
+        except (OSError, sqlite3.Error):
+            connection.send_error(msg["id"], "storage_error", "Historie konnte nicht gelesen werden.")
+        except RuntimeError:
+            connection.send_error(msg["id"], "not_loaded", "Das Grundmodul ist nicht geladen.")
+        else:
+            def stamp(value):
+                return value.isoformat(timespec="microseconds") if value is not None else None
+
+            rows = [{
+                "record_id": s.record_id, "project_id": s.project_id, "grid_id": s.grid_id,
+                "measurement_id": s.measurement_id, "channel_id": s.channel_id,
+                "source_id": s.source_id, "project_revision": s.project_revision,
+                "recorded_at": stamp(s.recorded_at), "measured_at": stamp(s.measured_at),
+                "received_at": stamp(s.received_at), "power_kw": s.power_kw, "issues": list(s.issues),
+            } for s in samples]
+            # A full page permits continuation, but does not prove another row exists.
+            after = {"recorded_at": rows[-1]["recorded_at"], "record_id": rows[-1]["record_id"]} if len(rows) == msg["limit"] else None
+            connection.send_result(msg["id"], {
+                "schema_version": 1, "project_id": store.project_id, "revision": msg["expected_revision"],
+                "unit": "kW", "time_basis": "recorded_at", "samples": rows, "next_after": after,
+            })
 
 
 @websocket_api.websocket_command({
