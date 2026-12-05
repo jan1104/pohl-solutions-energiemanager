@@ -30,6 +30,14 @@ Empfangszeit, aktuelle Auswertungszeit, Altersgrenze und die Information `retain
 
 Das Ergebnis enthält dekodierten Rohwert, retained-Metadatum und die gebundene Leistung mit Gültigkeit/Herkunft. Es speichert nichts in der Datenbank und gelangt nicht automatisch in einen Plan. Der spätere Verbraucher muss den Gültigkeitsstatus beachten; ein lesbarer Rohwert allein ist keine aktuelle Netzbilanz.
 
+## Gelieferte Nachricht für Historie vorbereiten
+
+`prepare_connected_mqtt_power_history_sample(...)` ergänzt den verbindungsgebundenen Einstieg um `record_id` und einen ausdrücklichen `recorded_at` anstelle von `now`. Die validierte Projektkopie liefert die kanonische Archiv-SHA. Aufzeichnungszeit wird nach UTC normalisiert und dient als Wissensstand; Route, Topic, Payload und Zeitqualität werden unverändert durch den bestehenden Binder geprüft. Falsche Verbindungskennung wird weiterhin vor Payload-Verarbeitung abgewiesen. Bereits normalisierte kW gelangen unmittelbar in `PowerHistorySample`, ohne zweite W/kW-Umrechnung oder Polaritätskorrektur.
+
+Das unveränderliche Ergebnis `PreparedMQTTPowerHistory` enthält `route`, `retained` und `sample`. Route und Retained-Angabe bleiben damit bei der Übergabe sichtbar, statt aus der Leistung oder den Zeitstempeln rekonstruiert zu werden. Eine Retained-Nachricht kann mit nachgewiesener aktueller Messzeit gültig sein; Retained allein ist weder Frischebeweis noch Qualitätsfehler. Fehlt die Messzeit oder ist sie veraltet, enthält der Punkt `None` mit den bestehenden Problemen und bewahrt bekannte Originalzeiten. Fehlerhafte Payloads erzeugen weiterhin einen Eingabefehler statt eines Nullwerts oder automatisch gespeicherten Diagnoseereignisses.
+
+Diese Vorbereitung kontaktiert keinen Broker, startet kein Abonnement und archiviert oder speichert nichts. Ein späterer ausdrücklicher Append von `result.sample` benötigt den passenden archivierten Projektstand und speichert nur den vorhandenen Historienvertrag. **Die Wrapperfelder `route` und `retained` werden durch diesen Sample-Append nicht zusätzlich persistiert.** Persistente Zustellmetadaten und deren Runtime-Übernahme bleiben ein gesonderter Vertrag; es wurde kein Datenbankschema erweitert. Der bereits normierte Punkt darf nicht als Rohwert in `async_record_history_measurement` eingegeben werden. Verbindungs- und Quellenkennungen bleiben Angaben des vertrauenswürdigen Aufrufers, keine authentifizierte Brokerherkunft.
+
 ## Prüfung und offene Anbindung
 
 Synthetische Tests prüfen beide Projektformate, numerische Wurzel-/Objektwerte, W/kW-Umrechnung, Quellenherkunft, unveränderte Eingaben, Topic-/Schlüssel-Leerzeichen, Grenzen, Fehlertexte und Messzeit-/retained-Fälle. Es wird kein Broker angesprochen. Noch offen: eigener Brokerbesitzer samt Start/Stop, Zugangsdatenreferenzen, Abonnements, Nachrichtenverteilung und HA-Einrichtung. Diese reine Zuordnung behauptet keine fertige MQTT-Verbindung und keine reale Gerätekompatibilität.

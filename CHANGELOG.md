@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Gelieferte MQTT-Nachrichten rein für Historie vorbereiten: bestehende Verbindungs-/Topic-/Payloadprüfung nutzen und normierte kW einmal übernehmen. Route und Retained-Angabe im unveränderlichen Übergabeergebnis erhalten; kein Brokerzugriff, Runtime-Write oder neues Speicherschema. Sample-Append persistiert weiterhin nur den Punkt, keine zusätzlichen Zustellmetadaten.
+
 - Grundmodul 0.1.11 übernimmt ausdrücklich gelieferte HA-Leistungszustände über Entitäts-/Einheitenprüfung und vorhandenen geschützten Historien-Append. Bereits normalisierte kW und Zeiten vor dem Lock fixieren; keine zweite Umrechnung, Zustandsabfrage, automatische Vorbereitung oder Entitätsüberwachung.
 
 - Gelieferte HA-Leistungszustände rein für die Historie vorbereiten: vorhandene Entitäts-/Einheiten-/Zustandsprüfung nutzen und bereits normalisierte kW ohne zweite Umrechnung übernehmen. Zeitqualität und Projektarchiv-SHA bleiben erhalten. Kein Zustandsabruf, Abonnement, Runtime-Aufruf oder Datenbankschreiben.

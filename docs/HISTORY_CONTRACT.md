@@ -54,6 +54,10 @@ Der übergebene Erfassungszeitpunkt dient als Wissensstand. Unbekannte Messzeit 
 
 Diese Funktion liest weder Home-Assistant-Zustände noch Dateien oder Geräte. Sie startet kein Abonnement, archiviert kein Projekt und schreibt keine Datenbank. Das Ergebnis kann ausdrücklich über den bestehenden Append-Pfad mit passendem Archivstand gespeichert werden. Grundmodul 0.1.11 verbindet dies intern über `async_record_ha_history_state` mit derselben vorbereiteten, geschützten Runtime (siehe HISTORY_STORAGE.md). Es darf nicht als Rohwert in `async_record_history_measurement` eingegeben werden: Es ist bereits normalisiert. Zustandsabruf und Abonnements bleiben gesonderte Schritte.
 
+## Gelieferte MQTT-Nachricht vorbereiten
+
+`prepare_connected_mqtt_power_history_sample` im MQTT-Adapter verwendet dieselbe Historienübergabe nach der vorhandenen Verbindungs-/Topic-/Payloadprüfung. Das Ergebnis enthält den Punkt zusammen mit Route und Retained-Metadatum; es gibt keinen Brokerzugriff oder Schreibaufruf. Ein späterer Append speichert nur den Punkt, keine zusätzlichen Zustellmetadaten. Details und Grenzen stehen in [MQTT_MEASUREMENT_BINDING.md](MQTT_MEASUREMENT_BINDING.md).
+
 ## Nächster Schritt zur gemeinsamen Datenbank
 
 Der vorhandene Konfigurationsspeicher wird nicht als unbegrenzte Messhistorie verwendet. Die Speicherkomponente mit Migration, Konfigurationsarchiv, Schreib-/Lese-API, asynchroner Projektbindung, Runtime-Schnittstelle, begrenzter ausdrücklicher Wartung und lesender Fachmodulzuteilung ist in HISTORY_STORAGE.md beschrieben; Rollback, Wiederöffnen, parallele Zugriffe und Erhalt der Konfiguration werden mit temporären Datenbanken geprüft. Aufbewahrungspolitik und gesonderte Korrekturbeziehungen bleiben offen. Reine Vorbereitung und ausdrückliche Runtime-Übernahme starten keine laufende Erfassung. Qualitätsdarstellung und Diagramme folgen getrennt. Setup, Import und Status dürfen dadurch keine Gerätezugriffe auslösen.

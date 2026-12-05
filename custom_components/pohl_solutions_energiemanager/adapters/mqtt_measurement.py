@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 import json
 
 from ..core.connection_routes import MQTTRoute, resolve_mqtt_route
+from ..core.history import PowerHistorySample, _utc
+from ..core.history_capture import _sample_from_bound
 from ..core.measurement_binding import BoundPowerMeasurement, RawPowerReading, bind_power_measurement
 from ..core.metering import _finite_number
 from ..core.project_v2 import validate_project_document
@@ -24,6 +26,38 @@ class MQTTPowerMessage:
 class ConnectedMQTTPowerMessage:
     route: MQTTRoute
     message: MQTTPowerMessage
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedMQTTPowerHistory:
+    """Pure handoff; route/retained metadata are not persisted by sample append."""
+
+    route: MQTTRoute
+    retained: bool
+    sample: PowerHistorySample
+
+
+def prepare_connected_mqtt_power_history_sample(
+    project: dict, measurement_id: str, *, record_id: str, connection_id: str,
+    topic: str, payload: str | bytes, source_id: str, received_at: datetime,
+    recorded_at: datetime, max_age: timedelta, polarity: int, retained: bool,
+    measured_at: datetime | None = None,
+) -> PreparedMQTTPowerHistory:
+    """Prepare a delivered message after route checks, without broker or I/O.
+
+    Already normalized power is handed directly to the shared history model.
+    Retained delivery never substitutes receipt time for measurement time.
+    No schema change, archive, database write or runtime activation occurs.
+    """
+    snapshot = validate_project_document(project)
+    recorded_at = _utc(recorded_at)
+    connected = bind_connected_mqtt_power_message(
+        snapshot, measurement_id, connection_id=connection_id, topic=topic, payload=payload,
+        source_id=source_id, received_at=received_at, now=recorded_at, max_age=max_age,
+        polarity=polarity, retained=retained, measured_at=measured_at)
+    sample = _sample_from_bound(
+        snapshot, connected.message.measurement, record_id=record_id, recorded_at=recorded_at)
+    return PreparedMQTTPowerHistory(connected.route, connected.message.retained, sample)
 
 
 def bind_connected_mqtt_power_message(
