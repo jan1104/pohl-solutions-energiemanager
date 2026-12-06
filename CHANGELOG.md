@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- GitHub-Actions-Helfer auf ihre Node-24-Versionen aktualisiert; die belegte Node-20-Abkündigungswarnung wird damit an der Ursache behandelt. Testlaufzeiten und HA-Version bleiben unverändert. Kein automatisches npm-Caching, kein HACS-Release; offene UI-Arbeit bleibt separat.
+
 - Historienablage über einen separaten Administrator-Befehl ausdrücklich vorbereiten: aktuelle Projekt-SHA prüfen, gemeinsame Speicherkomponente installieren/prüfen und den Projektstand archivieren. Wiederholung ist möglich; Teilcommits bei Fehler/Abbruch bleiben nachvollziehbar. Lesen, Setup und Import bereiten weiterhin nichts automatisch vor; keine Erfassung, Zustandsabfrage oder Geräteverbindung.
 
 - Administratoren können eine begrenzte Historienseite über `pohl_energy/history/read` lesen: aktuelle Projekt-SHA, expliziter Zeitbereich und Kanal, UTC-Zeiten, Qualitätsprobleme und Fortsetzungscursor. Keine automatische Vorbereitung, Speicherung oder Geräteabfrage; ohne vorbereitete Historie bleibt der Zugriff ausdrücklich nicht verfügbar. Bedienansicht folgt getrennt.
