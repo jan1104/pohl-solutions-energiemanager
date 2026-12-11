@@ -5,7 +5,7 @@
   <aside class="sidebar"><a class="brand" href="index.html"><span class="brandmark">P<span>·</span></span><span>POHL SOLUTIONS<small>Energiemanager</small></span></a><p class="nav-label project-nav-label">ARBEITSBEREICH</p><nav aria-label="Hauptnavigation"><a href="index.html"><span>▦</span>Planungsvorschau</a><a class="active" href="project.html" aria-current="page"><span>⌂</span>Projekt</a></nav><div class="sidebar-bottom">Lokale Projektverwaltung<small>Keine Geräteverbindung · keine Livewerte</small></div></aside>
   <div class="workspace"><header class="topbar"><span>Anlagen und Geräte</span><a class="project-back-link" href="index.html">Planungsvorschau</a><span class="safe-badge">Offline · Planungskonfiguration</span></header>
     <main>
-      <div class="project-section-tabs" role="tablist" aria-label="Energiemanager-Bereich"><button id="section-tab-project" role="tab" aria-selected="true" aria-controls="project-panel" tabindex="0">Projekt</button><button id="section-tab-system" role="tab" aria-selected="false" aria-controls="system-panel" tabindex="-1">Grundmodul</button></div>
+      <div class="project-section-tabs" role="tablist" aria-label="Energiemanager-Bereich"><button id="section-tab-project" role="tab" aria-selected="true" aria-controls="project-panel" tabindex="0">Projekt</button><button id="section-tab-system" role="tab" aria-selected="false" aria-controls="system-panel" tabindex="-1">Grundmodul</button><button id="section-tab-history" role="tab" aria-selected="false" aria-controls="history-panel" tabindex="-1">Messhistorie</button></div>
       <section id="project-panel" role="tabpanel" aria-labelledby="section-tab-project">
         <header class="project-heading-row"><div><div class="project-title-meta"><span class="project-kicker">MEIN ENERGIEMANAGER</span><span id="project-mode-note" class="project-mode-badge">Einrichtung</span></div><h1 id="project-heading">Mein Energieprojekt</h1></div><button id="project-save" class="button primary">Speichern</button></header>
         <p id="project-message" role="status" aria-live="polite"></p><div id="project-error" class="alert error" role="alert" hidden></div>
@@ -117,6 +117,20 @@
         <p id="system-message" class="project-muted" role="status" aria-live="polite">Noch kein Systemstatus geladen.</p><div id="system-error" class="alert error" role="alert" hidden></div>
         <div id="system-details" hidden><div class="system-status-grid"><article class="panel system-status-card"><span>Version</span><strong id="system-version">—</strong></article><article class="panel system-status-card"><span>Projektablage</span><strong id="system-database">—</strong><small id="system-schema"></small></article><article class="panel system-status-card"><span>Gespeichertes Projekt</span><strong id="system-persisted">—</strong></article></div><div id="system-migration" class="notice" hidden></div><section class="panel project-details system-module-panel"><h2>Module</h2><div id="system-modules"></div></section><p class="project-muted" id="system-planning-note"></p></div>
         <button id="system-open-project" class="button primary">Zum Projekt</button>
+      </section>
+      <section id="history-panel" role="tabpanel" aria-labelledby="section-tab-history" hidden>
+        <header class="project-heading-row"><div><p class="project-kicker">GESPEICHERTE MESSWERTE</p><h1>Messhistorie</h1></div></header>
+        <p class="project-muted">Einzelne aufgezeichnete Werte. Keine Liveansicht und keine automatische Erfassung.</p>
+        <p id="history-access" class="project-muted"></p>
+        <details class="project-disclosure"><summary>Historienablage</summary><p class="project-muted">Die Vorbereitung legt nur die Ablage für das gespeicherte Projekt an. Sie startet keine Messung.</p><button id="history-prepare" class="button secondary" type="button">Historienablage vorbereiten</button></details>
+        <form id="history-form" class="history-form">
+          <div class="project-add-grid"><label>Messkanal<select id="history-channel" required></select></label><div></div><label>Von (Ortszeit)<input id="history-start" type="datetime-local" required></label><label>Bis (Ortszeit)<input id="history-end" type="datetime-local" required></label></div>
+          <button id="history-load" class="button primary" type="submit">Werte laden</button>
+        </form>
+        <p id="history-message" class="project-muted" role="status" aria-live="polite">Noch keine Werte geladen.</p><div id="history-error" class="alert error" role="alert" hidden></div>
+        <div id="history-results" hidden><div id="history-chart" class="history-chart"></div><p class="project-muted">Zeitachse: Aufzeichnungszeit · Leistung in kW · Einzelpunkte ohne Interpolation. Fehlende Werte erscheinen nur in der Tabelle.</p>
+          <div class="history-table-wrap" tabindex="0" role="region" aria-label="Gespeicherte Messwerte"><table class="history-table"><caption>Aufgezeichnete Einzelwerte</caption><thead><tr><th scope="col">Aufgezeichnet</th><th scope="col">Messzeit</th><th scope="col">Leistung (kW)</th><th scope="col">Qualität</th><th scope="col">Quelle</th></tr></thead><tbody id="history-rows"></tbody></table></div>
+        </div><button id="history-more" class="button secondary" type="button" hidden>Weitere Werte</button>
       </section>
       <footer><strong>Pohl Solutions Energiemanager</strong><span>Einrichtung · v0.6.0</span></footer>
     </main>

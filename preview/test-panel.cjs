@@ -3,7 +3,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const code = fs.readFileSync(require('node:path').join(__dirname, '../custom_components/pohl_solutions_energiemanager/frontend/pohl-panel.js'), 'utf8');
-function setup(handler) {
+const HISTORY_SHA = 'a'.repeat(64), HISTORY_PROJECT = 'synthetic_project';
+const historyLoad = () => ({project_json: JSON.stringify({id: HISTORY_PROJECT}), revision: HISTORY_SHA});
+const historyQuery = () => ({expected_revision: HISTORY_SHA, grid_id: 'grid_main', channel_id: 'power_grid',
+  start: '2026-12-05T12:00:00.000000+00:00', end: '2026-12-05T13:00:00.000000+00:00', limit: 4});
+const historyRow = (extra = {}) => ({record_id: 'sample_1', project_id: HISTORY_PROJECT,
+  grid_id: 'grid_main', measurement_id: 'grid_primary', channel_id: 'power_grid',
+  source_id: 'synthetic:source', project_revision: 'b'.repeat(64),
+  recorded_at: '2026-12-05T12:00:00.000001+00:00', measured_at: '2026-12-05T12:00:00.000000+00:00',
+  received_at: '2026-12-05T12:00:00.000001+00:00', power_kw: -2.5, issues: [], ...extra});
+const historyPage = (samples = [historyRow()], next_after = null) => ({schema_version: 1,
+  project_id: HISTORY_PROJECT, revision: HISTORY_SHA, unit: 'kW', time_basis: 'recorded_at', samples, next_after});
+function setup(handler, timers = {}) {
   let Panel; const calls = [], sent = [], listeners = new Map();
   const frameWindow = {postMessage: (data, origin) => sent.push({data, origin})};
   const context = {HTMLElement: class {constructor() {this.style = {}; this.children = []; this.events = [];} append(child) {this.children.push(child);} dispatchEvent(event) {this.events.push(event);}},
@@ -11,13 +22,163 @@ function setup(handler) {
     customElements: {get: () => undefined, define: (_, cls) => {Panel = cls;}},
     document: {createElement: tag => ({tag, style: {}, contentWindow: frameWindow, children: [], handlers: {}, attributes: {}, append(...children) {this.children.push(...children);}, setAttribute(key, value) {this.attributes[key] = value;}, addEventListener(type, fn) {this.handlers[type] = fn;}})},
     CustomEvent: class {constructor(type, options) {this.type = type; Object.assign(this, options);}},
-    getComputedStyle: () => ({getPropertyValue: key => key === '--primary-color' ? '#009688' : ''}), TextEncoder, setTimeout, clearTimeout};
+    getComputedStyle: () => ({getPropertyValue: key => key === '--primary-color' ? '#009688' : ''}), TextEncoder, setTimeout, clearTimeout, ...timers};
   vm.runInNewContext(code, context); const panel = new Panel(); panel.connectedCallback();
   const hass = {auth: {accessToken: 'never-send-this'}, callWS: async request => {calls.push(request); return handler ? handler(request) : {project_json: null, revision: 'empty', has_project: false};}};
   panel.hass = hass;
   const request = (operation, extra = {}, id = 'request-1') => panel._onMessage({origin: 'https://ha.example', source: frameWindow, data: {type: 'pohl-energy-request', id, operation, ...extra}});
   return {panel, hass, calls, sent, request, frameWindow, listeners};
 }
+test('history operations forward only explicit known fields and never adopt project state', async () => {
+  const rows = [historyRow({power_kw: 0, secret: 'must-not-forward'}), historyRow({record_id: 'sample_2',
+    recorded_at: '2026-12-05T12:00:00.000002+00:00', measured_at: null, received_at: null,
+    power_kw: null, issues: ['missing_time']})];
+  const t = setup(req => req.type.endsWith('/prepare') ? {project_id: HISTORY_PROJECT, revision: HISTORY_SHA, secret: 'hidden'} :
+    req.type.endsWith('/read') ? {...historyPage(rows), secret: 'hidden'} : historyLoad());
+  await t.request('load', {}, 'load'); const epoch = t.panel._projectEpoch;
+  await t.request('history_prepare', {expected_revision: HISTORY_SHA, device_write: true}, 'prepare');
+  assert.deepEqual(JSON.parse(JSON.stringify(t.calls.at(-1))), {type: 'pohl_energy/history/prepare', expected_revision: HISTORY_SHA});
+  assert.deepEqual(JSON.parse(JSON.stringify(t.sent.at(-1).data.data)), {project_id: HISTORY_PROJECT, revision: HISTORY_SHA});
+  await t.request('history_read', {...historyQuery(), password: 'never-forward'}, 'read');
+  assert.deepEqual(JSON.parse(JSON.stringify(t.calls.at(-1))), {type: 'pohl_energy/history/read', ...historyQuery()});
+  const page = t.sent.at(-1).data.data;
+  assert.equal(page.samples[0].power_kw, 0); assert.equal(page.samples[1].power_kw, null);
+  assert.equal(Object.hasOwn(page, 'secret'), false); assert.equal(Object.hasOwn(page.samples[0], 'secret'), false);
+  assert.equal(t.panel._revision, HISTORY_SHA); assert.equal(t.panel._projectEpoch, epoch); assert.equal(t.panel._loaded, true);
+});
+
+test('history requires a loaded saved project and exact current SHA before calling backend', async () => {
+  const t = setup(() => historyLoad());
+  await t.request('history_prepare', {expected_revision: HISTORY_SHA}, 'early');
+  assert.equal(t.calls.length, 0);
+  await t.request('load', {}, 'load');
+  for (const [i, expected_revision] of [null, 'bad', 'A'.repeat(64), 'c'.repeat(64)].entries()) {
+    await t.request('history_prepare', {expected_revision}, `bad-${i}`);
+    assert.equal(t.sent.at(-1).data.ok, false);
+  }
+  assert.equal(t.calls.length, 1);
+  t.panel.hass = {callWS: async () => ({project_json: null, revision: HISTORY_SHA})};
+  await t.request('load', {}, 'empty-load');
+  await t.request('history_read', historyQuery(), 'empty-read');
+  assert.equal(t.sent.at(-1).data.ok, false);
+});
+
+test('history query bounds, exact microsecond ranges and explicit timezone are validated before WS', async () => {
+  const mutations = [q => {q.limit = true;}, q => {q.limit = 0;}, q => {q.limit = 257;}, q => {q.limit = 1.5;},
+    q => {q.grid_id = '../grid';}, q => {q.channel_id = '';}, q => {q.grid_id = 'grid\n';},
+    q => {q.start += '\n';}, q => {q.start = '2026-12-05T12:00:00';},
+    q => {q.start = '2026-02-30T12:00:00Z';}, q => {q.start = '2026-12-05T12:00:00+24:00';},
+    q => {q.end = q.start;}, q => {q.end = '2027-01-05T12:00:00.000001Z';},
+    q => {q.after = null;}, q => {q.after = [];}, q => {q.after = {recorded_at: q.end, record_id: 'sample'};},
+    q => {q.after = {recorded_at: '2026-12-05T11:59:59.999999Z', record_id: 'sample'};},
+    q => {q.after = {recorded_at: q.start, record_id: '../sample'};}];
+  for (const mutate of mutations) {
+    const t = setup(req => req.type.endsWith('/read') ? historyPage([]) : historyLoad());
+    await t.request('load', {}, 'load'); const query = historyQuery(); mutate(query);
+    await t.request('history_read', query, 'bad');
+    assert.equal(t.calls.length, 1); assert.equal(t.sent.at(-1).data.ok, false);
+  }
+  const t = setup(req => req.type.endsWith('/read') ? historyPage([]) : historyLoad());
+  await t.request('load', {}, 'load');
+  await t.request('history_read', {...historyQuery(), start: '2026-12-05T13:00:00.000000+01:00',
+    end: '2026-12-05T12:00:00.000001Z'}, 'microsecond');
+  assert.equal(t.sent.at(-1).data.ok, true);
+  await t.request('history_read', {...historyQuery(), end: '2027-01-05T12:00:00.000000Z'}, '31-days');
+  assert.equal(t.sent.at(-1).data.ok, true);
+});
+
+test('history response rejects malformed quality, times, scope, order and cursor without changing revision', async () => {
+  const mutations = [p => {p.schema_version = true;}, p => {p.unit = 'W';}, p => {p.time_basis = 'measured_at';},
+    p => {p.project_id = 'other';}, p => {p.revision = 'c'.repeat(64);},
+    p => {p.samples[0].grid_id = 'other';}, p => {p.samples[0].channel_id = 'other';},
+    p => {p.samples[0].record_id = '../x';}, p => {p.samples[0].record_id = 'x\n';}, p => {p.samples[0].measurement_id = '';},
+    p => {p.samples[0].project_revision = 'bad';}, p => {p.samples[0].project_revision += '\n';}, p => {p.samples[0].source_id = '';},
+    p => {p.samples[0].source_id = '\ud800';}, p => {p.samples[0].power_kw = NaN;},
+    p => {p.samples[0].power_kw = Infinity;}, p => {p.samples[0].power_kw = false;},
+    p => {p.samples[0].power_kw = null;}, p => {p.samples[0].issues = ['stale'];},
+    p => {p.samples[0].issues = [''];}, p => {p.samples[0].issues = Array(1);},
+    p => {p.samples[0].received_at = null;}, p => {delete p.samples[0].measured_at;},
+    p => {p.samples[0].recorded_at = '2026-12-05T12:00:00.000001Z';},
+    p => {p.samples[0].recorded_at = '2026-12-05T13:00:00.000000+00:00';},
+    p => {p.samples[0].received_at = '2026-12-05T12:00:00.000002+00:00';},
+    p => {p.samples.push({...p.samples[0]});}, p => {p.samples = Array(1);},
+    p => {p.samples = Array.from({length: 5}, (_, i) => historyRow({record_id: `sample_${i}`}));},
+    p => {p.next_after = {recorded_at: p.samples[0].recorded_at, record_id: 'wrong'};},
+    p => {delete p.next_after;}];
+  for (const mutate of mutations) {
+    const page = historyPage(); mutate(page);
+    const t = setup(req => req.type.endsWith('/read') ? page : historyLoad());
+    await t.request('load', {}, 'load'); await t.request('history_read', historyQuery(), 'bad');
+    assert.equal(t.sent.at(-1).data.ok, false); assert.equal(t.panel._revision, HISTORY_SHA);
+  }
+});
+
+test('history cursor preserves microseconds and permits an empty continuation after a full page', async () => {
+  const first = historyRow(), last = historyRow({record_id: 'sample_2', recorded_at: '2026-12-05T12:00:00.000002+00:00'});
+  const cursor = {recorded_at: last.recorded_at, record_id: last.record_id};
+  const t = setup(req => req.type.endsWith('/read') ? req.after ? historyPage([]) : historyPage([first, last], cursor) : historyLoad());
+  await t.request('load', {}, 'load');
+  await t.request('history_read', {...historyQuery(), limit: 2}, 'first');
+  assert.equal(t.sent.at(-1).data.ok, true);
+  await t.request('history_read', {...historyQuery(), limit: 2, after: {...cursor, secret: 'omit'}}, 'second');
+  assert.equal(t.sent.at(-1).data.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(t.calls.at(-1).after)), cursor);
+  t.panel.hass = {callWS: async () => historyPage([last])};
+  await t.request('history_read', {...historyQuery(), after: cursor}, 'repeated-cursor');
+  assert.equal(t.sent.at(-1).data.ok, false);
+  t.panel.hass = {callWS: async () => historyPage([last, first])};
+  await t.request('history_read', historyQuery(), 'out-of-order');
+  assert.equal(t.sent.at(-1).data.ok, false);
+});
+
+test('history quality events keep invalid time order and null power instead of synthesizing zero', async () => {
+  const event = historyRow({power_kw: null, issues: ['invalid_time_order'],
+    measured_at: '2026-12-05T14:00:00.000000+00:00', received_at: null});
+  const t = setup(req => req.type.endsWith('/read') ? historyPage([event]) : historyLoad());
+  await t.request('load', {}, 'load'); await t.request('history_read', historyQuery(), 'quality');
+  assert.equal(t.sent.at(-1).data.ok, true); assert.equal(t.sent.at(-1).data.data.samples[0].power_kw, null);
+});
+
+test('history uses the project busy gate and rejects late results after unload or revision replacement', async () => {
+  for (const mutate of [p => {p._loaded = false;}, p => {p._revision = 'c'.repeat(64);}, p => {p._projectEpoch++;}]) {
+    let finish;
+    const t = setup(req => req.type.endsWith('/read') ? new Promise(resolve => {finish = resolve;}) : historyLoad());
+    await t.request('load', {}, 'load'); const pending = t.request('history_read', historyQuery(), 'read');
+    await t.request('load', {}, 'overlap-load');
+    await t.request('history_prepare', {expected_revision: HISTORY_SHA}, 'overlap-prepare');
+    assert.equal(t.calls.length, 2); assert.equal(t.panel._busy, true);
+    mutate(t.panel); const revision = t.panel._revision;
+    finish(historyPage()); await pending;
+    assert.equal(t.sent.at(-1).data.ok, false); assert.equal(t.panel._revision, revision);
+    assert.equal(t.panel._busy, false);
+  }
+});
+
+test('history errors never forward backend secrets or prototype property lookups', async () => {
+  for (const code of ['invalid_history_request', 'storage_error', 'conflict', '__proto__', 'constructor', undefined]) {
+    const t = setup(req => req.type.endsWith('/read') ? Promise.reject({code, message: 'secret-password /private/source'}) : historyLoad());
+    await t.request('load', {}, 'load'); await t.request('history_read', historyQuery(), 'read');
+    const reply = t.sent.at(-1).data;
+    assert.equal(reply.ok, false); assert.equal(typeof reply.error, 'string');
+    assert.doesNotMatch(reply.error, /secret-password|\/private\/source/);
+  }
+});
+
+test('history timeouts distinguish uncertain preparation from a retryable read', async () => {
+  for (const operation of ['history_prepare', 'history_read']) {
+    let expire;
+    const t = setup(req => req.type.endsWith('/get') ? historyLoad() : new Promise(() => {}),
+      {setTimeout: fn => {expire = fn; return 1;}, clearTimeout() {}});
+    await t.request('load', {}, 'load');
+    const pending = t.request(operation, operation === 'history_read' ? historyQuery() : {expected_revision: HISTORY_SHA}, 'history');
+    expire(); await pending;
+    assert.equal(t.sent.at(-1).data.ok, false);
+    assert.match(t.sent.at(-1).data.error, operation === 'history_prepare' ? /bereits vorbereitet/ : /erneut lesen/);
+    assert.doesNotMatch(t.sent.at(-1).data.error, /Speicherstand.*Speichern/);
+    assert.equal(t.panel._busy, false);
+  }
+});
+
 test('HA updates create one iframe and theme messages never contain authentication', () => {
   const t = setup(); t.panel.hass = t.hass; t.panel.hass = {...t.hass};
   assert.equal(t.panel.children.length, 2); assert.equal(t.panel._frame.src, '/pohl-energy-assets/project.html?ha=1&v=0.6.0');
@@ -133,14 +294,14 @@ function editorSetup() {
     replaceChildren(...items) { this.children = []; if (this.tagName === 'select') this.value = ''; this.append(...items); }
     get options() { return this.children; }
     addEventListener(type, fn) { this.handlers.set(type, fn); }
-    setAttribute() {} focus() {} remove() {}
+    setAttribute(name, value) { (this.attributes ||= {})[name] = String(value); } focus() {} remove() {}
   }
   const html = fs.readFileSync(require('node:path').join(__dirname, 'project.html'), 'utf8'), elements = new Map();
   for (const match of html.matchAll(/<([a-z]+)[^>]*\bid="([^"]+)"/g)) elements.set(match[2], new Element(match[1]));
   const tabs = ['electrical', 'communication', 'measurement'].map(id => { const e = elements.get(`tab-${id}`); e.dataset.view = id; return e; });
   elements.get('add-action').value = 'grid'; elements.get('add-device-kind').value = 'hybrid_inverter'; elements.get('add-connection-kind').value = 'modbus_tcp';
   const outgoing = [], listeners = new Map(), parent = {postMessage: data => outgoing.push(data)};
-  const document = {getElementById: id => elements.get(id), createElement: tag => new Element(tag), body: new Element('body'), documentElement: new Element('html'), querySelectorAll: selector => selector === '[data-view]' ? tabs : selector === '[data-add]' ? [] : [...elements.values()].filter(e => ['button', 'input', 'select', 'textarea'].includes(e.tagName))};
+  const document = {getElementById: id => elements.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), body: new Element('body'), documentElement: new Element('html'), querySelectorAll: selector => selector === '[data-view]' ? tabs : selector === '[data-add]' ? [] : [...elements.values()].filter(e => ['button', 'input', 'select', 'textarea'].includes(e.tagName))};
   const win = {location: {search: '?ha=1', origin: 'https://ha.example'}, parent, addEventListener: (type, fn) => listeners.set(type, fn)};
   const context = vm.createContext({window: win, document, crypto: require('node:crypto').webcrypto, URLSearchParams, TextEncoder, Date, Map, Set, setTimeout, clearTimeout, Option: class extends Element {constructor(name, value) { super('option'); this.textContent = name; this.value = value; }}});
   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, 'project-model.js'), 'utf8'), context);
@@ -665,4 +826,88 @@ test('register-answer options stay hidden for a non-Modbus measurement', async (
   assert.equal(field('simulation-byte-order').disabled, true);
   assert.equal(field('simulation-word-order').disabled, true);
   assert.equal(field('simulation-raw').disabled, false);
+});
+
+
+async function historyEditor() {
+  const t = editorSetup();
+  const project = require('./project-model.js').migrateProjectV1ToV2(JSON.parse(fs.readFileSync(require('node:path').join(__dirname, '../examples/simple-project.json'), 'utf8')));
+  const revision = 'a'.repeat(64);
+  t.reply(t.outgoing.at(-1), {project_json: JSON.stringify(project), revision});
+  await Promise.resolve(); await Promise.resolve();
+  await t.click('section-tab-history');
+  const field = id => t.elements.get(id);
+  field('history-channel').value = project.measurements[0].id;
+  field('history-start').value = '2026-12-01T00:00'; field('history-end').value = '2026-12-02T00:00';
+  const submit = () => field('history-form').handlers.get('submit')({preventDefault() {}});
+  const page = (request, samples, next_after = null) => ({schema_version: 1, project_id: project.id, revision, unit:'kW', time_basis:'recorded_at', samples, next_after});
+  const sample = (request, record_id, power_kw, issues = []) => ({record_id, project_id:project.id, grid_id:request.grid_id, measurement_id:project.measurements[0].id, channel_id:request.channel_id, source_id:'<script>unsafe</script>',project_revision:revision,recorded_at:new Date(Date.parse(request.start)+60000).toISOString(), measured_at:null,received_at:null,power_kw,issues});
+  return {...t, project, revision, field, submit, page, sample};
+}
+test('history tab performs no implicit prepare/read and only explicit preparation reports the matching project', async () => {
+  const t = await historyEditor(), count = t.outgoing.length;
+  assert.equal(t.outgoing.length, 1);
+  assert.equal(t.field('history-panel').hidden, false);
+  const preparing = t.click('history-prepare'), request = t.outgoing.at(-1);
+  assert.equal(request.operation,'history_prepare'); assert.equal(request.expected_revision,t.revision);
+  assert.equal(t.outgoing.length,count+1);
+  t.reply(request,{project_id:t.project.id,revision:t.revision}); await preparing;
+  assert.match(t.field('history-message').textContent,/keine Erfassung gestartet/);
+});
+test('history read retains missing values and negative signs, renders source as text and paginates explicitly', async () => {
+  const t = await historyEditor();
+  let loading = t.submit(), request = t.outgoing.at(-1);
+  assert.equal(request.operation,'history_read'); assert.equal(request.limit,256); assert.equal(Object.hasOwn(request,'after'),false);
+  const first=t.sample(request,'sample-1',-1.25), cursor={recorded_at:first.recorded_at,record_id:first.record_id};
+  t.reply(request,t.page(request,[first],cursor)); await loading;
+  assert.equal(t.field('history-rows').children[0].children[2].textContent,'-1,25');
+  assert.equal(t.field('history-rows').children[0].children[4].textContent,'<script>unsafe</script>');
+  loading=t.click('history-more'); request=t.outgoing.at(-1);
+  assert.deepEqual(JSON.parse(JSON.stringify(request.after)),cursor);
+  t.reply(request,t.page(request,[t.sample(request,'sample-2',null,['missing'])])); await loading;
+  assert.equal(t.field('history-rows').children.length,2);
+  assert.equal(t.field('history-rows').children[1].children[2].textContent,'Fehlt');
+  assert.equal(t.field('history-more').hidden,true);
+});
+test('history rejects pending draft and discards an async answer after project adoption', async () => {
+  const t=await historyEditor();
+  t.field('project-name').value='Offene Namensänderung'; const before=t.outgoing.length;
+  await t.submit(); assert.equal(t.outgoing.length,before); assert.match(t.field('history-error').textContent,/speichern/);
+  t.field('project-name').value=t.project.name;
+  const loading=t.submit(), request=t.outgoing.at(-1);
+  t.field('project-name').value='Neuer Entwurf'; await t.click('project-rename');
+  t.reply(request,t.page(request,[t.sample(request,'sample-1',42)])); await loading;
+  assert.equal(t.field('history-results').hidden,true); assert.equal(t.field('history-rows').children.length,0);
+});
+test('history bounds display to 512 samples and clears pagination on filter changes', async () => {
+  const t=await historyEditor();
+  for(let page=0;page<2;page++) {
+    const loading=page ? t.click('history-more') : t.submit(), request=t.outgoing.at(-1);
+    const samples=Array.from({length:256},(_,i)=>t.sample(request,'sample-'+(page*256+i),i));
+    const last=samples.at(-1);
+    t.reply(request,t.page(request,samples,{recorded_at:last.recorded_at,record_id:last.record_id})); await loading;
+  }
+  assert.equal(t.field('history-rows').children.length,512); assert.equal(t.field('history-more').hidden,true);
+  assert.match(t.field('history-message').textContent,/512 begrenzt/);
+  t.field('history-start').handlers.get('change')();
+  assert.equal(t.field('history-results').hidden,true); assert.equal(t.field('history-rows').children.length,0);
+});
+
+
+test('history chart keeps opposite extreme finite powers and zero at finite coordinates with compact labels', async () => {
+  const t = await historyEditor(), loading = t.submit(), request = t.outgoing.at(-1);
+  t.reply(request, t.page(request, [-1e308, 0, 1e308].map((value, i) => t.sample(request, 'extreme-' + i, value))));
+  await loading;
+  const svg = t.field('history-chart').children[0];
+  const circles = svg.children.filter(child => child.tagName === 'circle');
+  assert.equal(circles.length, 3);
+  for (const node of svg.children) {
+    for (const key of ['cx', 'cy', 'x', 'y', 'x1', 'x2', 'y1', 'y2']) {
+      if (node.attributes?.[key] !== undefined) assert.ok(Number.isFinite(Number(node.attributes[key])), key + '=' + node.attributes[key]);
+    }
+  }
+  assert.deepEqual(circles.map(c => Number(c.attributes.cy)), [205, 117.5, 30]);
+  const labels = svg.children.filter(child => child.tagName === 'text').map(child => child.textContent);
+  assert.ok(labels.includes('-1E308')); assert.ok(labels.includes('1E308'));
+  assert.equal(t.field('history-rows').children[0].children[2].textContent, '-1E308');
 });

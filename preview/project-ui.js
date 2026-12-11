@@ -10,7 +10,7 @@
   function initialControls(disabled) {
     document.querySelectorAll('button,input,select,textarea').forEach(control => { control.disabled = disabled; });
     // Backend diagnostics remain reachable even if loading the project fails.
-    ['section-tab-project', 'section-tab-system', 'system-open-project'].forEach(id => { $(id).disabled = false; });
+    ['section-tab-project', 'section-tab-system', 'section-tab-history', 'system-open-project'].forEach(id => { $(id).disabled = false; });
     $('system-refresh').disabled = !embedded || systemBusy;
     if (!disabled) {
       $('project-object-rename').disabled = !$('project-object').value;
@@ -80,25 +80,163 @@
       $('system-message').textContent = systemLoaded ? 'Die angezeigten Angaben stammen vom letzten erfolgreichen Abruf. Bitte erneut versuchen.' : 'Noch kein bestätigter Systemstatus verfügbar. Bitte erneut versuchen.';
     } finally { systemBusy = false; $('system-refresh').disabled = false; }
   }
+  const sections = ['project', 'system', 'history'];
   function openSection(section, loadStatus = true) {
-    const system = section === 'system';
-    $('project-panel').hidden = system; $('system-panel').hidden = !system;
-    for (const key of ['project', 'system']) { const button = $(`section-tab-${key}`); const active = key === section; button.setAttribute('aria-selected', String(active)); button.tabIndex = active ? 0 : -1; }
-    if (system && loadStatus && !systemLoaded) return refreshSystem();
+    for (const key of sections) {
+      $(key + '-panel').hidden = key !== section;
+      const button = $('section-tab-' + key), active = key === section;
+      button.setAttribute('aria-selected', String(active)); button.tabIndex = active ? 0 : -1;
+    }
+    if (section === 'history') refreshHistoryAccess();
+    if (section === 'system' && loadStatus && !systemLoaded) return refreshSystem();
   }
-  ['project', 'system'].forEach((key, index) => {
-    const button = $(`section-tab-${key}`);
+  sections.forEach((key, index) => {
+    const button = $('section-tab-' + key);
     button.addEventListener('click', () => openSection(key));
     button.addEventListener('keydown', event => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      event.preventDefault(); const next = event.key === 'Home' ? 'project' : event.key === 'End' ? 'system' : index === 0 ? 'system' : 'project';
-      openSection(next); $(`section-tab-${next}`).focus();
+      event.preventDefault();
+      const next = event.key === 'Home' ? sections[0] : event.key === 'End' ? sections.at(-1) : sections[(index + (event.key === 'ArrowRight' ? 1 : -1) + sections.length) % sections.length];
+      openSection(next); $('section-tab-' + next).focus();
     });
   });
   $('system-open-project').addEventListener('click', () => { openSection('project'); $('section-tab-project').focus(); });
   $('system-refresh').addEventListener('click', refreshSystem);
   $('system-refresh').disabled = !embedded;
   if (embedded) $('system-mode-note').textContent = 'Status Ihrer Home-Assistant-Installation.';
+
+  const HISTORY_MAX = 512;
+  let historyBusy = false, historyEpoch = 0, historySamples = [], historyCursor = null, historyQuery = null;
+  function invalidateHistory() {
+    historyEpoch++; historySamples = []; historyCursor = historyQuery = null;
+    $('history-results').hidden = $('history-more').hidden = true;
+    $('history-rows').replaceChildren(); $('history-chart').replaceChildren();
+    $('history-message').textContent = 'Noch keine Werte für diesen Projektstand geladen.';
+  }
+  function historySaved() {
+    return embedded && !initialLoadPending && Boolean(project && savedText && baseRevision) && !candidate &&
+      !addPanelOpen && !measurementGrid && !sourceChannel && exportDraft(project) === savedText &&
+      $('project-json').value === savedText && $('project-name').value === project.name;
+  }
+  function requireHistorySaved() {
+    if (!historySaved()) throw new Error(embedded ? 'Bitte offene Bearbeitungen übernehmen und das Projekt speichern.' : 'Die Messhistorie ist nur in Home Assistant verfügbar.');
+  }
+  function refreshHistoryAccess() {
+    const prior = $('history-channel').value;
+    $('history-channel').replaceChildren(new Option('Bitte wählen', ''));
+    for (const m of project?.measurements || []) {
+      const node = byId('nodes', m.node_id), channel = byId('channels', m.channel_id), grid = byId('grids', node.grid_id);
+      if (channel.quantity === 'active_power' && ['W', 'kW'].includes(channel.unit)) $('history-channel').append(new Option(grid.name + ' · ' + m.name + ' · ' + channel.name, m.id));
+    }
+    if ([...$('history-channel').options].some(o => o.value === prior)) $('history-channel').value = prior;
+    if (historyQuery && historyQuery.expected_revision !== baseRevision) invalidateHistory();
+    const available = historySaved();
+    $('history-access').textContent = !embedded ? 'Nur in Home Assistant verfügbar. In dieser Vorschau gibt es keine Messhistorie.' : !available ? 'Zuerst Änderungen im Projekt übernehmen und speichern.' : 'Gespeicherter Projektstand. Die Auswahl lädt ausschließlich vorhandene Aufzeichnungen.';
+    for (const id of ['history-prepare', 'history-load', 'history-channel', 'history-start', 'history-end']) $(id).disabled = !available || historyBusy;
+    $('history-more').disabled = !available || historyBusy;
+    if (!available && historySamples.length) invalidateHistory();
+  }
+  const historyLocal = date => {
+    const pad = n => String(n).padStart(2, '0');
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+  };
+  const historyNow = new Date();
+  $('history-start').value = historyLocal(new Date(historyNow.getTime() - 86400000));
+  $('history-end').value = historyLocal(historyNow);
+  function historyFields() {
+    const m = byId('measurements', $('history-channel').value);
+    if (!m) throw new Error('Bitte einen Messkanal auswählen.');
+    const start = new Date($('history-start').value), end = new Date($('history-end').value);
+    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || historyLocal(start) !== $('history-start').value || historyLocal(end) !== $('history-end').value || start >= end) throw new Error('Bitte einen gültigen Zeitraum mit Ende nach Beginn angeben.');
+    return {expected_revision: baseRevision, grid_id: byId('nodes', m.node_id).grid_id, channel_id: m.channel_id, start: start.toISOString(), end: end.toISOString(), limit: 256};
+  }
+  function historyTime(value) { return value == null ? '—' : new Date(value).toLocaleString('de-DE', {timeZoneName: 'short'}); }
+  const historyPower = value => value.toLocaleString('de-DE', Math.abs(value) >= 1e6 ? {notation: 'scientific', maximumFractionDigits: 3} : {maximumFractionDigits: 6});
+  function renderHistory() {
+    const rows = $('history-rows'); rows.replaceChildren();
+    for (const sample of historySamples) {
+      const row = el('tr');
+      for (const text of [historyTime(sample.recorded_at), historyTime(sample.measured_at), sample.power_kw === null ? 'Fehlt' : historyPower(sample.power_kw), sample.issues.length ? sample.issues.join(' · ') : 'Ohne gemeldete Hinweise', sample.source_id]) row.append(el('td', text));
+      const detail = el('details'), summary = el('summary', 'Details');
+      detail.append(summary, el('p', 'Empfangen: ' + historyTime(sample.received_at)), el('p', 'Aufzeichnung: ' + sample.record_id), el('p', 'Projektstand: ' + sample.project_revision));
+      row.children[4].append(detail); rows.append(row);
+    }
+    const target = $('history-chart'); target.replaceChildren();
+    const points = historySamples.filter(s => s.power_kw !== null);
+    if (points.length) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 760 250'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Einzelne Leistungswerte in Kilowatt nach Aufzeichnungszeit. Die Tabelle enthält alle Werte und Qualitätshinweise.');
+      const add = (tag, attrs, text) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k,v] of Object.entries(attrs)) n.setAttribute(k, String(v)); if (text !== undefined) n.textContent = text; svg.append(n); return n; };
+      const start = Date.parse(historyQuery.start), end = Date.parse(historyQuery.end);
+      let low = Math.min(0, ...points.map(p => p.power_kw)), high = Math.max(0, ...points.map(p => p.power_kw));
+      if (high === low) { low -= 1; high += 1; }
+      // Normalize before subtraction: two finite endpoints may have an infinite difference.
+      const maxAbs = Math.max(Math.abs(low), Math.abs(high));
+      const lowNormalized = low / maxAbs, rangeNormalized = high / maxAbs - lowNormalized;
+      const y = value => 205 - (value / maxAbs - lowNormalized) / rangeNormalized * 175;
+      for (const value of [low, low / 2 + high / 2, high]) {
+        add('line', {x1:70,x2:735,y1:y(value),y2:y(value),stroke:'var(--line)'});
+        add('text', {x:62,y:y(value)+4,'text-anchor':'end',fill:'var(--muted)','font-size':11}, historyPower(value));
+      }
+      add('text', {x:15,y:17,fill:'var(--muted)','font-size':11}, 'kW');
+      add('text', {x:70,y:235,fill:'var(--muted)','font-size':11}, historyTime(historyQuery.start));
+      add('text', {x:735,y:235,'text-anchor':'end',fill:'var(--muted)','font-size':11}, historyTime(historyQuery.end));
+      for (const point of points) {
+        const circle = add('circle', {cx:70+(Date.parse(point.recorded_at)-start)/(end-start)*665,cy:y(point.power_kw),r:3,fill:'var(--teal)'});
+        const title = document.createElementNS('http://www.w3.org/2000/svg', 'title'); title.textContent = historyTime(point.recorded_at) + ': ' + historyPower(point.power_kw) + ' kW'; circle.append(title);
+      }
+      target.append(svg);
+    } else target.append(el('p', historySamples.length ? 'Für diese Aufzeichnungen fehlt ein Leistungswert.' : 'Keine Aufzeichnungen im gewählten Zeitraum.', 'project-muted'));
+    $('history-results').hidden = !historySamples.length;
+    $('history-more').hidden = !historyCursor || historySamples.length >= HISTORY_MAX;
+    $('history-message').textContent = historySamples.length ? historySamples.length + ' Aufzeichnungen angezeigt.' + (historySamples.length >= HISTORY_MAX && historyCursor ? ' Anzeige auf 512 begrenzt. Bitte Zeitraum eingrenzen.' : historyCursor ? ' Weitere Aufzeichnungen können vorhanden sein.' : ' Alle Ergebnisse geladen.') : 'Keine Aufzeichnungen im gewählten Zeitraum. Eine vorbereitete Ablage allein erfasst keine Werte.';
+  }
+  function checkHistoryPage(data, query) {
+    const date = value => typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
+    if (!data || data.schema_version !== 1 || data.project_id !== project.id || data.revision !== query.expected_revision || data.unit !== 'kW' || data.time_basis !== 'recorded_at' || !Array.isArray(data.samples) || data.samples.length > query.limit) throw new Error('Historienantwort passt nicht zum Projekt oder Zeitraum.');
+    const ids = new Set();
+    for (const row of data.samples) {
+      if (!row || typeof row.record_id !== 'string' || ids.has(row.record_id) || row.project_id !== project.id || row.grid_id !== query.grid_id || row.channel_id !== query.channel_id || !date(row.recorded_at) || Date.parse(row.recorded_at) < Date.parse(query.start) || Date.parse(row.recorded_at) >= Date.parse(query.end) || (row.power_kw !== null && !Number.isFinite(row.power_kw)) || ![row.measured_at,row.received_at].every(t => t === null || date(t)) || !Array.isArray(row.issues) || !row.issues.every(i => typeof i === 'string') || !['measurement_id','source_id','project_revision'].every(k => typeof row[k] === 'string')) throw new Error('Historienantwort enthält ungültige Aufzeichnungen.');
+      ids.add(row.record_id);
+    }
+    if (data.next_after !== null && (!data.next_after || !date(data.next_after.recorded_at) || typeof data.next_after.record_id !== 'string' || !data.samples.length || data.next_after.record_id !== data.samples.at(-1).record_id || data.next_after.recorded_at !== data.samples.at(-1).recorded_at)) throw new Error('Die nächste Ergebnisseite ist ungültig.');
+  }
+  async function historyAction(more = false, prepare = false) {
+    if (historyBusy) return;
+    let epoch, snapshot;
+    try {
+      requireHistorySaved();
+      const query = prepare ? {expected_revision: baseRevision} : historyFields();
+      if (more && (!historyCursor || !historyQuery || JSON.stringify(query) !== JSON.stringify(historyQuery) || historySamples.length >= HISTORY_MAX)) throw new Error('Bitte den gewählten Zeitraum neu laden.');
+      epoch = historyEpoch; snapshot = exportDraft(project);
+      const id = project.id;
+      historyBusy = true; refreshHistoryAccess(); $('history-error').hidden = true;
+      $('history-message').textContent = prepare ? 'Ablage wird vorbereitet …' : 'Aufzeichnungen werden geladen …';
+      const data = await haRequest(prepare ? 'history_prepare' : 'history_read', {...query, ...(more ? {after: historyCursor} : {})});
+      if (epoch !== historyEpoch || project.id !== id || baseRevision !== query.expected_revision || !historySaved() || exportDraft(project) !== snapshot || (!prepare && JSON.stringify(historyFields()) !== JSON.stringify(query))) {
+        invalidateHistory(); $('history-message').textContent = 'Projekt oder Auswahl geändert. Antwort verworfen; bitte erneut laden.'; return;
+      }
+      if (prepare) {
+        if (!data || data.project_id !== id || data.revision !== query.expected_revision) throw new Error('Vorbereitung konnte nicht bestätigt werden.');
+        $('history-message').textContent = 'Ablage vorbereitet. Es wurde keine Erfassung gestartet.';
+      } else {
+        checkHistoryPage(data, query);
+        const prior = more ? historySamples : [];
+        if (data.samples.some(row => prior.some(old => old.record_id === row.record_id))) throw new Error('Doppelte Aufzeichnungen in der nächsten Seite. Bitte neu laden.');
+        historySamples = [...prior, ...data.samples].slice(0, HISTORY_MAX); historyCursor = data.next_after; historyQuery = query;
+        renderHistory();
+      }
+    } catch (err) {
+      if (epoch !== undefined && epoch !== historyEpoch) return;
+      $('history-error').textContent = err.message; $('history-error').hidden = false;
+      $('history-message').textContent = historySamples.length ? 'Abruf fehlgeschlagen. Die bisherigen Ergebnisse bleiben sichtbar.' : 'Keine bestätigten Werte geladen.';
+    } finally { historyBusy = false; refreshHistoryAccess(); }
+  }
+  $('history-prepare').addEventListener('click', () => historyAction(false, true));
+  $('history-form').addEventListener('submit', event => { event.preventDefault(); return historyAction(); });
+  $('history-more').addEventListener('click', () => historyAction(true));
+  for (const id of ['history-channel','history-start','history-end']) $(id).addEventListener('change', () => { invalidateHistory(); });
+
   function message(text) { $('project-message').textContent = text; $('project-error').hidden = true; }
   function guard(fn) { return async function (...args) { try { await fn(...args); } catch (err) { $('project-error').textContent = `Nicht übernommen: ${err.message}`; $('project-error').hidden = false; $('project-message').textContent = ''; } }; }
   function warningList(target, warnings) {
@@ -138,6 +276,7 @@
   }
   function accept(value, note, revision) {
     project = validate(value);
+    invalidateHistory();
     addPanelOpen = false;
     measurementGrid = sourceChannel = simulationMeasurement = undefined;
     if (revision !== undefined) {
