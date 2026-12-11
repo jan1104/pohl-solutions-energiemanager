@@ -2,8 +2,24 @@
 (function () {
   'use strict';
   const REQUEST = 'pohl-energy-request', RESPONSE = 'pohl-energy-response';
+  const historyId = value => typeof value === 'string' && value.length >= 1 && value.length <= 128 && !/[^A-Za-z0-9_.-]/.test(value);
+  const historySha = value => typeof value === 'string' && value.length === 64 && !/[^a-f0-9]/.test(value);
+  const historyText = (value, limit) => typeof value === 'string' && value.trim().length > 0 && [...value].length <= limit && [...value].every(c => c.codePointAt(0) < 0xd800 || c.codePointAt(0) > 0xdfff);
+  function historyTime(value, canonical = false) {
+    if (typeof value !== 'string' || value.length > 64 || /[\r\n]/.test(value) || (canonical && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(value))) throw new Error('Ungültiger Historienzeitpunkt.');
+    const parts = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
+    if (!parts) throw new Error('Historienzeitpunkt benötigt eine ausdrückliche Zeitzone.');
+    const base = `${parts[1]}T${parts[2]}`, millis = Date.parse(`${base}.000Z`);
+    if (!Number.isFinite(millis) || new Date(millis).toISOString().slice(0, 19) !== base || Number(parts[1].slice(0, 4)) < 1) throw new Error('Ungültiges Historienkalenderdatum.');
+    const hours = Number(parts[6] || 0), minutes = Number(parts[7] || 0);
+    if (hours > 23 || minutes > 59) throw new Error('Ungültige Historienzeitzone.');
+    const offset = (hours * 60 + minutes) * (parts[5] === '-' ? -1 : 1);
+    const utcMillis = millis - offset * 60000, year = new Date(utcMillis).getUTCFullYear();
+    if (year < 1 || year > 9999) throw new Error('Historienzeitpunkt außerhalb des Bereichs.');
+    return BigInt(utcMillis) * 1000n + BigInt((parts[3] || '').padEnd(6, '0'));
+  }
   class PohlEnergyManagerPanel extends HTMLElement {
-    constructor() { super(); this._hass = null; this._frame = null; this._header = null; this._narrow = false; this._revision = null; this._loaded = false; this._busy = false; this._systemBusy = false; this._seen = new Set(); this._receive = event => this._onMessage(event); }
+    constructor() { super(); this._hass = null; this._frame = null; this._header = null; this._narrow = false; this._revision = null; this._projectId = null; this._projectEpoch = 0; this._loaded = false; this._busy = false; this._systemBusy = false; this._seen = new Set(); this._receive = event => this._onMessage(event); }
     connectedCallback() { window.addEventListener('message', this._receive); this._ensureFrame(); }
     disconnectedCallback() { window.removeEventListener('message', this._receive); }
     set hass(value) { this._hass = value; this._ensureFrame(); this._sendTheme(); }
@@ -32,6 +48,47 @@
       this._frame.contentWindow.postMessage({type: 'pohl-energy-theme', colors}, window.location.origin);
     }
     _reply(id, ok, data) { this._frame?.contentWindow?.postMessage({type: RESPONSE, id, ok, ...(ok ? {data} : {error: data})}, window.location.origin); }
+    _historyRequest(msg) {
+      if (!this._loaded || !historyId(this._projectId) || !historySha(msg.expected_revision) || msg.expected_revision !== this._revision) throw new Error('Historie benötigt den geladenen gespeicherten Projektstand.');
+      const request = {type: `pohl_energy/history/${msg.operation === 'history_prepare' ? 'prepare' : 'read'}`, expected_revision: msg.expected_revision};
+      if (msg.operation === 'history_prepare') return request;
+      if (!historyId(msg.grid_id) || !historyId(msg.channel_id)) throw new Error('Ungültige Historienzuordnung.');
+      const start = historyTime(msg.start), end = historyTime(msg.end), limit = msg.limit === undefined ? 256 : msg.limit;
+      if (end <= start || end - start > 31n * 86400n * 1000000n || !Number.isInteger(limit) || limit < 1 || limit > 256) throw new Error('Ungültiger Historienbereich.');
+      Object.assign(request, {grid_id: msg.grid_id, channel_id: msg.channel_id, start: msg.start, end: msg.end, limit});
+      if (msg.after !== undefined) {
+        if (!msg.after || Array.isArray(msg.after) || typeof msg.after !== 'object' || !historyId(msg.after.record_id)) throw new Error('Ungültiger Historiencursor.');
+        const time = historyTime(msg.after.recorded_at);
+        if (time < start || time >= end) throw new Error('Historiencursor außerhalb des Bereichs.');
+        request.after = {recorded_at: msg.after.recorded_at, record_id: msg.after.record_id};
+      }
+      return request;
+    }
+    _validateHistoryResponse(data, request, projectId) {
+      if (!data || Array.isArray(data) || typeof data !== 'object' || data.project_id !== projectId || data.revision !== request.expected_revision) throw new Error('Ungültiger Historienprojektstand.');
+      if (request.type.endsWith('/prepare')) return {project_id: data.project_id, revision: data.revision};
+      if (data.schema_version !== 1 || data.unit !== 'kW' || data.time_basis !== 'recorded_at' || !Array.isArray(data.samples) || data.samples.length > request.limit) throw new Error('Ungültige Historienantwort.');
+      const start = historyTime(request.start), end = historyTime(request.end), seen = new Set();
+      let previous = request.after ? [historyTime(request.after.recorded_at), request.after.record_id] : null;
+      const samples = Array.from(data.samples, sample => {
+        if (!sample || Array.isArray(sample) || typeof sample !== 'object' || sample.project_id !== projectId || sample.grid_id !== request.grid_id || sample.channel_id !== request.channel_id || !historyId(sample.record_id) || !historyId(sample.measurement_id) || !historySha(sample.project_revision) || !historyText(sample.source_id, 128) || seen.has(sample.record_id) || !Array.isArray(sample.issues) || sample.issues.length > 32 || [...sample.issues].some(issue => !historyText(issue, 256))) throw new Error('Ungültiger Historienmesspunkt.');
+        const time = historyTime(sample.recorded_at, true);
+        const measured = sample.measured_at === null ? null : historyTime(sample.measured_at, true);
+        const received = sample.received_at === null ? null : historyTime(sample.received_at, true);
+        if (time < start || time >= end || (previous && (time < previous[0] || (time === previous[0] && sample.record_id <= previous[1])))) throw new Error('Ungültige Historienreihenfolge.');
+        if (sample.power_kw === null ? sample.issues.length === 0 : (!Number.isFinite(sample.power_kw) || sample.issues.length !== 0 || measured === null || received === null || measured > received || received > time)) throw new Error('Ungültige Historienqualität.');
+        previous = [time, sample.record_id]; seen.add(sample.record_id);
+        const {record_id, project_id, grid_id, measurement_id, channel_id, source_id, project_revision, recorded_at, measured_at, received_at, power_kw, issues} = sample;
+        return {record_id, project_id, grid_id, measurement_id, channel_id, source_id, project_revision, recorded_at, measured_at, received_at, power_kw, issues: [...issues]};
+      });
+      const last = samples.at(-1), cursor = data.next_after;
+      let next_after = null;
+      if (cursor !== null) {
+        if (!last || samples.length !== request.limit || !cursor || Array.isArray(cursor) || cursor.recorded_at !== last.recorded_at || cursor.record_id !== last.record_id) throw new Error('Ungültige Historienfortsetzung.');
+        next_after = {recorded_at: cursor.recorded_at, record_id: cursor.record_id};
+      } else if (samples.length === request.limit) throw new Error('Fehlende Historienfortsetzung.');
+      return {schema_version: 1, project_id: projectId, revision: data.revision, unit: 'kW', time_basis: 'recorded_at', samples, next_after};
+    }
     _validateSystemResponse(data) {
       const text = (value, maximum = 200) => typeof value === 'string' && value.length > 0 && value.length <= maximum;
       if (!data || typeof data !== 'object' || data.planning_only !== true || !text(data.product_version, 64)) throw new Error('Unvollständige Antwort zum Systemstatus.');
@@ -54,15 +111,21 @@
       if (event.origin !== window.location.origin || event.source !== this._frame?.contentWindow) return;
       const msg = event.data;
       if (!msg || typeof msg !== 'object' || msg.type !== REQUEST || typeof msg.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(msg.id)) return;
-      if (!['load', 'save', 'system', 'migration_preview', 'migrate', 'simulate_measurement'].includes(msg.operation)) { this._reply(msg.id, false, 'Nicht erlaubte Operation.'); return; }
+      if (!['load', 'save', 'system', 'migration_preview', 'migrate', 'simulate_measurement', 'history_prepare', 'history_read'].includes(msg.operation)) { this._reply(msg.id, false, 'Nicht erlaubte Operation.'); return; }
       if (this._seen.has(msg.id)) { this._reply(msg.id, false, 'Anfrage wurde bereits bearbeitet.'); return; }
       this._seen.add(msg.id); if (this._seen.size > 1000) this._seen.delete(this._seen.values().next().value);
       const statusRead = msg.operation === 'system';
       const migrationPreview = msg.operation === 'migration_preview';
       const migration = migrationPreview || msg.operation === 'migrate';
       const simulation = msg.operation === 'simulate_measurement';
+      const history = ['history_prepare', 'history_read'].includes(msg.operation);
       if (statusRead ? this._systemBusy : this._busy) { this._reply(msg.id, false, statusRead ? 'Eine Statusanfrage läuft bereits. Bitte kurz warten.' : 'Eine Projektanfrage läuft bereits. Bitte kurz warten.'); return; }
       if (!this._hass?.callWS) { this._reply(msg.id, false, 'Home Assistant ist noch nicht verbunden.'); return; }
+      let historyRequest;
+      if (history) {
+        try { historyRequest = this._historyRequest(msg); }
+        catch (_) { this._reply(msg.id, false, 'Gespeicherten Projektstand, Messkanal und gültigen Historienbereich angeben.'); return; }
+      }
       if (msg.operation === 'save' && (!this._loaded || typeof msg.expected_revision !== 'string' || !msg.expected_revision || msg.expected_revision.length > 128 || typeof msg.project_json !== 'string' || new TextEncoder().encode(msg.project_json).length > 2 * 1024 * 1024)) { this._reply(msg.id, false, 'Vor dem Speichern Projekt laden und gültige Projektdaten samt Ausgangsversion übergeben.'); return; }
       if (migration && (!this._loaded || typeof msg.expected_revision !== 'string' || !/^[a-f0-9]{64}$/.test(msg.expected_revision) || (!migrationPreview && (!Number.isSafeInteger(msg.source_revision) || msg.source_revision < 1)))) {
         this._reply(msg.id, false, 'Für die Umstellung ist ein geprüfter Projektstand erforderlich.');
@@ -84,7 +147,10 @@
       if (statusRead) this._systemBusy = true; else this._busy = true; let timeout;
       try {
         let request;
-        if (simulation) {
+        const historyProject = this._projectId, historyEpoch = this._projectEpoch;
+        if (history) {
+          request = historyRequest;
+        } else if (simulation) {
           request = {type: 'pohl_energy/project/simulate_measurement', expected_revision: msg.expected_revision,
             measurement_id: msg.measurement_id, polarity: msg.polarity};
           if (registerSimulation) Object.assign(request, {registers: [...msg.registers], byte_order: msg.byte_order, word_order: msg.word_order});
@@ -95,7 +161,12 @@
         } else {
           request = statusRead ? {type: 'pohl_energy/system/get'} : msg.operation === 'load' ? {type: 'pohl_energy/project/get'} : {type: 'pohl_energy/project/set', project_json: msg.project_json, expected_revision: msg.expected_revision};
         }
-        const data = await Promise.race([this._hass.callWS(request), new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(statusRead ? 'Der Systemstatus konnte nicht rechtzeitig geladen werden. Bitte erneut versuchen.' : 'Zeitüberschreitung. Speicherstand vor erneutem Speichern laden; Entwurf bleibt erhalten.')), 15000); })]);
+        const data = await Promise.race([this._hass.callWS(request), new Promise((_, reject) => { timeout = setTimeout(() => reject(Object.assign(new Error(statusRead ? 'Der Systemstatus konnte nicht rechtzeitig geladen werden. Bitte erneut versuchen.' : 'Zeitüberschreitung. Speicherstand vor erneutem Speichern laden; Entwurf bleibt erhalten.'), history ? {code: 'history_timeout'} : {})), 15000); })]);
+        if (history) {
+          if (!this._loaded || this._revision !== request.expected_revision || this._projectId !== historyProject || this._projectEpoch !== historyEpoch) throw Object.assign(new Error('Überholtes Historienergebnis.'), {code: 'conflict'});
+          this._reply(msg.id, true, this._validateHistoryResponse(data, request, historyProject));
+          return;
+        }
         if (statusRead) { this._reply(msg.id, true, this._validateSystemResponse(data)); return; }
         if (simulation) {
           if (!data || data.simulated !== true || data.measurement_id !== msg.measurement_id ||
@@ -130,8 +201,16 @@
           }
           if (!/^[a-f0-9]{64}$/.test(data.revision) || data.revision === msg.expected_revision) throw new Error('Die gespeicherte Umstellung konnte nicht bestätigt werden.');
         }
-        this._revision = data.revision; this._loaded = true; this._reply(msg.id, true, data);
+        this._revision = data.revision; this._loaded = true; this._projectEpoch++;
+        try { const project = JSON.parse(data.project_json); this._projectId = project && historyId(project.id) ? project.id : null; }
+        catch (_) { this._projectId = null; }
+        this._reply(msg.id, true, data);
       } catch (err) {
+        if (history) {
+          const errors = {conflict: 'Projektstand vor der Historienabfrage aktualisieren.', not_loaded: 'Der Energiemanager ist nicht geladen.', storage_error: 'Historie konnte nicht gelesen oder vorbereitet werden.', history_timeout: msg.operation === 'history_prepare' ? 'Zeitüberschreitung: Die Historie kann bereits vorbereitet sein. Zustand durch erneutes ausdrückliches Vorbereiten prüfen.' : 'Die Historienabfrage hat zu lange gedauert. Bitte erneut lesen.'};
+          this._reply(msg.id, false, Object.hasOwn(errors, err?.code) ? errors[err.code] : 'Historienanfrage fehlgeschlagen. Projektstand und Anfrage prüfen.');
+          return;
+        }
         const conflict = err?.code === 'conflict' && !simulation;
         this._reply(msg.id, false, conflict ? 'Versionskonflikt: Der HA-Speicherstand wurde anderswo geändert. Ihr Entwurf bleibt erhalten. Bitte aktuellen Stand laden und vergleichen.' : String(err?.message || err?.code || 'Projektanfrage fehlgeschlagen.'));
       } finally { clearTimeout(timeout); if (statusRead) this._systemBusy = false; else this._busy = false; }
